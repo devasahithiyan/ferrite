@@ -23,6 +23,8 @@ pub struct Suggestion {
 
 pub struct Store {
     dir: PathBuf,
+    /// Each app keeps its own open tabs. History and bookmarks are shared.
+    session: &'static str,
     /// Oldest first.
     pub history: Vec<Entry>,
     pub bookmarks: Vec<Entry>,
@@ -30,12 +32,16 @@ pub struct Store {
 
 impl Store {
     pub fn open(dir: PathBuf) -> Store {
+        Store::open_named(dir, "session.tsv")
+    }
+
+    pub fn open_named(dir: PathBuf, session: &'static str) -> Store {
         if let Err(e) = fs::create_dir_all(&dir) {
             eprintln!("ferrite: cannot create {}: {e}", dir.display());
         }
         let history = read(&dir.join("history.tsv"));
         let bookmarks = read(&dir.join("bookmarks.tsv"));
-        Store { dir, history, bookmarks }
+        Store { dir, session, history, bookmarks }
     }
 
     pub fn default_dir() -> PathBuf {
@@ -46,7 +52,15 @@ impl Store {
         home.join("Library/Application Support/Ferrite")
     }
 
+    /// Picks up what the other version of Ferrite saved, so neither undoes the
+    /// other's changes.
+    fn refresh(&mut self) {
+        self.history = read(&self.dir.join("history.tsv"));
+        self.bookmarks = read(&self.dir.join("bookmarks.tsv"));
+    }
+
     pub fn visit(&mut self, url: &str, title: &str) {
+        self.refresh();
         // A reload updates the latest entry instead of adding another.
         if self.history.last().map_or(false, |e| e.url == url) {
             self.history.pop();
@@ -59,6 +73,7 @@ impl Store {
 
     /// Page titles can arrive after the visit was recorded, or change later.
     pub fn retitle(&mut self, url: &str, title: &str) {
+        self.refresh();
         let new = entry(url, title);
         let found = self.history.iter_mut().rev().take(50).find(|e| e.url == new.url);
         if let Some(e) = found.filter(|e| !new.title.is_empty() && e.title != new.title) {
@@ -78,6 +93,7 @@ impl Store {
 
     /// Returns whether the page is bookmarked afterwards.
     pub fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool {
+        self.refresh();
         let before = self.bookmarks.len();
         self.bookmarks.retain(|b| b.url != url);
         let added = self.bookmarks.len() == before;
@@ -131,11 +147,11 @@ impl Store {
 
     pub fn save_session(&self, urls: &[String]) {
         let entries: Vec<Entry> = urls.iter().map(|u| entry(u, "")).collect();
-        self.save("session.tsv", &entries);
+        self.save(self.session, &entries);
     }
 
     pub fn session(&self) -> Vec<String> {
-        read(&self.dir.join("session.tsv")).into_iter().map(|e| e.url).collect()
+        read(&self.dir.join(self.session)).into_iter().map(|e| e.url).collect()
     }
 
     fn save(&self, name: &str, entries: &[Entry]) {
@@ -213,6 +229,22 @@ mod tests {
         s.clear_history();
         let s = Store::open(dir.clone());
         assert!(s.history.is_empty() && s.bookmarks.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_apps_share_history_and_bookmarks() {
+        let dir = temp("share");
+        let mut a = Store::open(dir.clone());
+        let mut b = Store::open_named(dir.clone(), "other.tsv");
+        a.toggle_bookmark("https://a.com/", "A");
+        b.toggle_bookmark("https://b.com/", "B");
+        a.visit("https://a.com/", "A");
+        b.visit("https://b.com/", "B");
+        a.save_session(&["https://a.com/".into()]);
+        let s = Store::open(dir.clone());
+        assert_eq!((s.history.len(), s.bookmarks.len()), (2, 2));
+        assert!(b.session().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 

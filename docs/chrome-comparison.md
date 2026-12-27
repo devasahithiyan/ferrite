@@ -1,54 +1,58 @@
 # Ferrite and Chrome
 
-Ferrite covers everyday browsing in a very small app. Chrome does far more, and
-is the safer choice for banking, work accounts and anything important.
+Ferrite is a small browser built on a young engine. Chrome does far more, and is
+the safer choice for banking, work accounts and anything important.
+
+Ferrite comes in two versions. The default draws pages with Servo. The other uses
+WebKit, the engine behind Safari.
 
 ## The main difference: the engine
 
-Chrome ships its own engine, Blink, with the V8 JavaScript engine. Ferrite uses
-WebKit, which comes with macOS and also powers Safari. So:
+Chrome ships its own engine, Blink, with the V8 JavaScript engine. Servo is
+written in Rust and still unfinished. So:
 
-- Pages look and behave much as they do in Safari, not as in Chrome.
-- Sites that only support Chrome may misbehave.
-- Engine security fixes arrive with macOS updates. Chrome updates itself.
+- Some sites look wrong or don't work in Ferrite. The WebKit version handles more.
+- Servo's security fixes need a rebuild. WebKit's arrive with macOS updates, and
+  Chrome updates itself.
 - Ferrite works on macOS only.
 
 ## Side by side
 
-| | Ferrite | Chrome |
-| --- | --- | --- |
-| Engine | WebKit, from macOS | Blink and V8, included |
-| Size on the Mac it was built on | about 0.7 MB | about 1.5 GB |
-| Own code | about 2,800 lines of Rust | millions of lines, mostly C++ |
-| Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
-| Updates | rebuild it yourself | automatic |
-| Tabs, bookmarks, history, find, zoom | yes | yes |
-| Private windows | yes | yes |
-| Downloads | saves files, no list or pause | full manager |
-| Restore tabs | always | optional |
-| Tab groups, pinned tabs, tab search | no | yes |
-| Address bar suggestions | from bookmarks and history | also from the web |
-| Default search | Google, changed in code | Google, changed in settings |
-| Extensions | no | yes |
-| Saved passwords and autofill | no | yes |
-| Passkeys | no, needs permission from Apple | yes |
-| Sync between devices | no | yes, with a Google account |
-| Profiles | no | yes |
-| Translation | no | yes |
-| Printing | no | yes |
-| Settings page | no | yes |
-| Developer tools | WebKit's Web Inspector | Chrome DevTools |
-| WebUSB, Web Bluetooth, Web Serial | no | yes |
-| Username and password pop-ups (HTTP authentication) | no | yes |
-| Usage reports | none sent by Ferrite | optional, sent to Google |
+| | Ferrite | Ferrite WebKit | Chrome |
+| --- | --- | --- | --- |
+| Engine | Servo, included | WebKit, from macOS | Blink and V8, included |
+| Size on the Mac it was built on | about 130 MB | about 0.7 MB | about 1.5 GB |
+| Own code | about 5,100 lines of Rust for both | | millions of lines, mostly C++ |
+| Platforms | macOS 14 or later | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
+| Updates | rebuild it yourself | app: rebuild, engine: with macOS | automatic |
+| Tabs, bookmarks, history, zoom | yes | yes | yes |
+| Find on page | no | yes | yes |
+| Private windows | no | yes | yes |
+| Downloads | no | saves files, no list or pause | full manager |
+| Restore tabs | always | always | optional |
+| Tab groups, pinned tabs, tab search | no | no | yes |
+| Address bar suggestions | from bookmarks and history | from bookmarks and history | also from the web |
+| Default search | Google, changed in code | Google, changed in code | Google, changed in settings |
+| Extensions | no | no | yes |
+| Saved passwords and autofill | no | no | yes |
+| Passkeys | no | no, needs permission from Apple | yes |
+| Sync between devices | no | no | yes, with a Google account |
+| Profiles | no | no | yes |
+| Translation | no | no | yes |
+| Printing | no | no | yes |
+| Settings page | no | no | yes |
+| Developer tools | no | WebKit's Web Inspector | Chrome DevTools |
+| WebUSB, Web Bluetooth, Web Serial | no | no | yes |
+| Username and password pop-ups (HTTP authentication) | no | no | yes |
+| Usage reports | none sent by Ferrite | none sent by Ferrite | optional, sent to Google |
 
-The sizes aren't like for like: Ferrite is small because the engine is already
-part of macOS.
+The WebKit version is small because its engine is already part of macOS.
 
 ## Security
 
-Ferrite benefits from WebKit's separate, sandboxed page processes. It also
-blocks unrequested pop-ups, marks downloads for macOS to check, and shows when a
+Default Ferrite runs pages inside its own process, without a sandbox, so a hole in
+Servo could expose your files. The WebKit version gets WebKit's separate,
+sandboxed page processes. Both block unrequested pop-ups and show when a
 connection isn't encrypted.
 
 Chrome adds a dedicated security team, frequent updates, Safe Browsing warnings,

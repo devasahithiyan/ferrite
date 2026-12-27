@@ -1,13 +1,21 @@
-//! Ferrite drawing pages with Servo instead of WebKit. An experiment: one
-//! window, an address bar, and back, forward and reload.
+//! Ferrite, drawing pages with Servo. One Servo runs every tab; each tab is a
+//! native window, which macOS groups into tabs.
 
 #[path = "../../src/address.rs"]
-#[allow(dead_code)]
 mod address;
 mod bar;
+mod browser;
+mod dialogs;
 mod keys;
+mod menus;
+#[path = "../../src/pages.rs"]
+#[allow(dead_code)]
+mod pages;
 #[cfg(feature = "selftest")]
 mod selftest;
+#[path = "../../src/store.rs"]
+#[allow(dead_code)]
+mod store;
 #[path = "../../src/ui.rs"]
 #[allow(dead_code)]
 mod ui;
@@ -15,286 +23,316 @@ mod ui;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use euclid::Scale;
 use objc2::rc::Retained;
-use servo::{
-    Cursor, DevicePoint, EventLoopWaker, InputEvent, LoadStatus, Modifiers, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext, Servo, ServoBuilder,
-    Theme, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
-    WindowRenderingContext,
-};
-use url::Url;
+use objc2::MainThreadMarker;
+use objc2_app_kit::*;
+use objc2_foundation::{ns_string, NSString, NSUserDefaults};
+use servo::{EventLoopWaker, InputEvent, MouseButtonAction, Opts, Preferences, Servo, ServoBuilder, StorageType};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton as Button, MouseScrollDelta, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::platform::macos::EventLoopBuilderExtMacOS;
-use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{CursorIcon, Window, WindowId};
+use winit::window::{Window, WindowId};
 
-use bar::Bar;
+use browser::{Browser, Source, HOME};
+use menus::Menus;
+use store::Store;
 
-/// What the toolbar, the menus and Servo ask the main loop to do.
-#[derive(Debug)]
-pub enum Event {
-    Wake,
+/// What the toolbar and menus can ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
     Go(String),
+    NewTab,
+    NewWindow,
+    /// Opens an address in a tab behind this one.
+    Behind(String),
+    Close,
+    Reopen,
     Back,
     Forward,
     Reload,
+    Show(&'static str),
+    ToggleBookmark,
+    /// 0 is actual size.
+    Zoom(i8),
+    Dark,
+    ClearData,
+    DataCleared,
+    Edit(menus::Edit),
+    FocusAddress,
+    /// 9 is the last tab.
+    Tab(usize),
+    /// Repeats a click where the pointer is.
+    Click(MouseButtonAction),
+    Quit,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Wake,
+    /// `None` is the window in front.
+    Do(Option<WindowId>, Cmd),
     #[cfg(feature = "selftest")]
     Tick,
 }
 
-/// The start page shares its look with the main browser.
-fn start_page() -> Url {
-    let html = format!(
-        "<!doctype html><meta charset=utf-8><title>New Tab</title><style>{}</style><body class=home><canvas></canvas><main><h1>Where to?</h1><p>This is the experimental version, which draws pages with Servo. Type an address or a search in the bar above.</p></main><script>{}</script>",
-        include_str!("../../src/pages.css"),
-        include_str!("../../src/filings.js"),
-    );
-    let encoded: String = html.bytes().map(|b| format!("%{b:02X}")).collect();
-    Url::parse(&format!("data:text/html;charset=utf-8,{encoded}")).expect("a valid address")
+thread_local! {
+    static STORE: RefCell<Store> = RefCell::new(Store::open_named(Store::default_dir(), "servo-session.tsv"));
 }
 
-/// The window and the page in it. Servo reports changes to this.
-pub struct Browser {
-    window: Window,
-    servo: Servo,
-    context: Rc<WindowRenderingContext>,
-    view: RefCell<Option<WebView>>,
-    bar: Retained<Bar>,
-    pointer: Cell<DevicePoint>,
-    modifiers: Cell<Modifiers>,
+/// Don't call into AppKit or Servo from `f`: they may call back and borrow the
+/// store again.
+pub fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
+    STORE.with(|s| f(&mut s.borrow_mut()))
 }
 
-impl Browser {
-    fn new(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<Event>) -> Rc<Browser> {
-        let window = event_loop
-            .create_window(
-                Window::default_attributes()
-                    .with_title("New Tab")
-                    .with_theme(Some(winit::window::Theme::Dark))
-                    .with_inner_size(LogicalSize::new(1180.0, 760.0))
-                    .with_min_inner_size(LogicalSize::new(480.0, 320.0)),
-            )
-            .expect("a window");
-        let bar = Bar::attach(&window, proxy.clone());
-        let context = Rc::new(
-            WindowRenderingContext::new(
-                event_loop.display_handle().expect("a display"),
-                window.window_handle().expect("a window handle"),
-                window.inner_size(),
-            )
-            .expect("OpenGL for the page"),
-        );
-        let _ = context.make_current();
-        let servo = ServoBuilder::default().event_loop_waker(Box::new(Waker(proxy.clone()))).build();
-        servo.setup_logging();
+fn light_key() -> &'static NSString {
+    ns_string!("LightMode")
+}
 
-        let browser = Rc::new(Browser {
-            window,
-            servo,
-            context,
-            view: RefCell::new(None),
-            bar,
-            pointer: Cell::default(),
-            modifiers: Cell::new(Modifiers::empty()),
-        });
-        let first = std::env::args().nth(1).and_then(|a| address::resolve(&a)).and_then(|a| Url::parse(&a).ok());
-        let view = WebViewBuilder::new(&browser.servo, browser.context.clone())
-            .url(first.unwrap_or_else(start_page))
-            .hidpi_scale_factor(Scale::new(browser.window.scale_factor() as f32))
-            .delegate(browser.clone())
-            .build();
-        view.notify_theme_change(theme(browser.window.theme()));
-        view.set_focused(true);
-        view.show();
-        browser.view.replace(Some(view));
-        browser.bar.focus_address();
-        browser
+/// Dark unless the user turned it off.
+pub fn is_light() -> bool {
+    NSUserDefaults::standardUserDefaults().boolForKey(light_key())
+}
+
+fn apply_theme() {
+    let mtm = MainThreadMarker::new().expect("UI runs on the main thread");
+    // SAFETY: AppKit always provides these names.
+    let name = unsafe { if is_light() { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
+    NSApplication::sharedApplication(mtm).setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+}
+
+/// Servo leaves its newer features off. Many sites need these to look right.
+fn preferences() -> Preferences {
+    let mut p = Preferences::default();
+    #[cfg(feature = "selftest")]
+    if std::env::var_os("FERRITE_PLAIN_SERVO").is_some() {
+        return p;
+    }
+    for feature in [
+        &mut p.dom_adoptedstylesheet_enabled,
+        &mut p.dom_async_clipboard_enabled,
+        &mut p.dom_composition_event_enabled,
+        &mut p.dom_cookiestore_enabled,
+        &mut p.dom_exec_command_enabled,
+        &mut p.dom_fontface_enabled,
+        &mut p.dom_indexeddb_enabled,
+        &mut p.dom_intersection_observer_enabled,
+        &mut p.dom_offscreen_canvas_enabled,
+        &mut p.dom_permissions_enabled,
+        &mut p.dom_sanitizer_enabled,
+        &mut p.dom_storage_manager_api_enabled,
+        &mut p.dom_visual_viewport_enabled,
+        &mut p.dom_web_animations_enabled,
+        &mut p.layout_css_aspect_ratio_enabled,
+        &mut p.layout_css_backdrop_filter_enabled,
+        &mut p.layout_css_columns_enabled,
+        &mut p.layout_css_container_queries_enabled,
+        &mut p.layout_css_font_variations_enabled,
+        &mut p.layout_css_webkit_text_fill_color_enabled,
+        &mut p.layout_css_writing_mode_enabled,
+    ] {
+        *feature = true;
+    }
+    p
+}
+
+/// Everything the tabs share.
+pub struct Shell {
+    /// Taken when quitting, because dropping it is what saves cookies.
+    pub servo: RefCell<Option<Servo>>,
+    pub tabs: RefCell<Vec<Rc<Browser>>>,
+    pub closed: RefCell<Vec<String>>,
+    pub front: Cell<Option<WindowId>>,
+    /// Tabs that pages asked for, made once Servo has finished calling us.
+    pub wanted: RefCell<Vec<(Source, WindowId, bool)>>,
+    pub proxy: EventLoopProxy<Event>,
+    pub menus: Retained<Menus>,
+}
+
+impl Shell {
+    pub fn tab(&self, id: Option<WindowId>) -> Option<Rc<Browser>> {
+        let id = id.or(self.front.get());
+        let tabs = self.tabs.borrow();
+        tabs.iter().find(|t| Some(t.window.id()) == id).or(tabs.last()).cloned()
     }
 
-    /// A copy, so nothing stays borrowed while Servo calls back.
-    pub fn view(&self) -> Option<WebView> {
-        self.view.borrow().clone()
-    }
-
-    fn send(&self, event: InputEvent) {
-        if let Some(view) = self.view() {
-            view.notify_input_event(event);
+    fn spin(self: &Rc<Shell>, event_loop: &ActiveEventLoop) {
+        let servo = self.servo.borrow().clone();
+        if let Some(servo) = servo {
+            servo.spin_event_loop();
+        }
+        let wanted = self.wanted.take();
+        for (source, parent, front) in wanted {
+            let parent = self.tab(Some(parent));
+            Browser::open(self, event_loop, source, parent.as_deref(), front);
         }
     }
 
-    /// Brings the toolbar in line with the page.
-    fn sync(&self) {
-        let Some(view) = self.view() else { return };
-        let title = view.page_title().filter(|t| !t.is_empty()).unwrap_or_else(|| "New Tab".into());
-        self.window.set_title(&title);
-        let url = view.url().map(|u| u.to_string()).unwrap_or_default();
-        let shown = if url.starts_with("data:") { "" } else { &url };
-        let progress = match view.load_status() {
-            LoadStatus::Started => Some(0.3),
-            LoadStatus::HeadParsed => Some(0.7),
-            _ => None,
+    pub fn save_session(&self) {
+        let urls: Vec<String> = self.tabs.borrow().iter().map(|t| t.url()).filter(|u| !u.is_empty()).collect();
+        with_store(|s| s.save_session(&urls));
+    }
+
+    fn close(&self, id: WindowId, event_loop: &ActiveEventLoop) {
+        let gone = {
+            let mut tabs = self.tabs.borrow_mut();
+            tabs.iter().position(|t| t.window.id() == id).map(|at| tabs.remove(at))
         };
-        self.bar.update(shown, progress, view.can_go_back(), view.can_go_forward());
-    }
-
-    fn handle(&self, event: Event) {
-        let Some(view) = self.view() else { return };
-        match event {
-            Event::Wake => self.servo.spin_event_loop(),
-            Event::Go(address) => match Url::parse(&address) {
-                Ok(url) => view.load(url),
-                Err(_) => self.window.set_title("That address isn't valid"),
-            },
-            Event::Back if view.can_go_back() => drop(view.go_back(1)),
-            Event::Forward if view.can_go_forward() => drop(view.go_forward(1)),
-            Event::Reload => view.reload(),
-            _ => {}
+        let Some(gone) = gone else { return };
+        let url = gone.url();
+        if !url.is_empty() && url != HOME {
+            self.closed.borrow_mut().push(url);
         }
-        self.sync();
-    }
-}
-
-impl WebViewDelegate for Browser {
-    fn notify_new_frame_ready(&self, _: WebView) {
-        self.window.request_redraw();
+        gone.shut();
+        self.save_session();
+        if self.tabs.borrow().is_empty() {
+            event_loop.exit();
+        }
     }
 
-    fn notify_url_changed(&self, _: WebView, _: Url) {
-        self.sync();
-    }
-
-    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) {
-        self.sync();
-    }
-
-    fn notify_load_status_changed(&self, _: WebView, _: LoadStatus) {
-        self.sync();
-    }
-
-    fn notify_history_changed(&self, _: WebView, _: Vec<Url>, _: usize) {
-        self.sync();
-    }
-
-    fn notify_crashed(&self, _: WebView, reason: String, _: Option<String>) {
-        eprintln!("ferrite: the page crashed: {reason}");
-        self.window.set_title("This page stopped working. Reload it to try again.");
-    }
-
-    fn notify_cursor_changed(&self, _: WebView, cursor: Cursor) {
-        self.window.set_cursor(match cursor {
-            Cursor::Pointer => CursorIcon::Pointer,
-            Cursor::Text => CursorIcon::Text,
-            Cursor::Wait | Cursor::Progress => CursorIcon::Progress,
-            Cursor::Crosshair => CursorIcon::Crosshair,
-            Cursor::Grab => CursorIcon::Grab,
-            Cursor::Grabbing => CursorIcon::Grabbing,
-            Cursor::NotAllowed | Cursor::NoDrop => CursorIcon::NotAllowed,
-            Cursor::ColResize | Cursor::EwResize => CursorIcon::ColResize,
-            Cursor::RowResize | Cursor::NsResize => CursorIcon::RowResize,
-            _ => CursorIcon::Default,
-        });
-    }
-}
-
-fn theme(theme: Option<winit::window::Theme>) -> Theme {
-    match theme {
-        Some(winit::window::Theme::Dark) => Theme::Dark,
-        _ => Theme::Light,
+    fn run(self: &Rc<Shell>, event_loop: &ActiveEventLoop, id: Option<WindowId>, cmd: Cmd) {
+        let tab = self.tab(id);
+        let open = |url: String, beside: Option<&Browser>, front: bool| {
+            Browser::open(self, event_loop, Source::Url(url), beside, front);
+        };
+        match cmd {
+            Cmd::NewTab => open(HOME.into(), tab.as_deref(), true),
+            Cmd::NewWindow => open(HOME.into(), None, true),
+            Cmd::Behind(url) => open(url, tab.as_deref(), false),
+            Cmd::Reopen => {
+                let url = self.closed.borrow_mut().pop();
+                if let Some(url) = url {
+                    open(url, tab.as_deref(), true);
+                }
+            }
+            Cmd::Close => {
+                if let Some(tab) = tab {
+                    self.close(tab.window.id(), event_loop);
+                }
+            }
+            Cmd::Quit => event_loop.exit(),
+            Cmd::Dark => {
+                NSUserDefaults::standardUserDefaults().setBool_forKey(!is_light(), light_key());
+                apply_theme();
+                for tab in self.tabs.borrow().iter() {
+                    tab.apply_theme();
+                }
+            }
+            Cmd::DataCleared => {
+                with_store(|s| s.clear_history());
+                self.closed.borrow_mut().clear();
+                let servo = self.servo.borrow().clone();
+                if let Some(servo) = servo {
+                    let sites = servo.site_data_manager();
+                    let all = sites.site_data(StorageType::all());
+                    let names: Vec<String> = all.iter().map(|s| s.name()).collect();
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    sites.clear_site_data(&names, StorageType::all());
+                    sites.clear_cookies(None);
+                    servo.network_manager().clear_cache();
+                }
+            }
+            cmd => {
+                if let Some(tab) = tab {
+                    tab.run(cmd);
+                }
+            }
+        }
     }
 }
 
 struct App {
     proxy: EventLoopProxy<Event>,
-    browser: Option<Rc<Browser>>,
+    shell: Option<Rc<Shell>>,
+}
+
+impl App {
+    fn start(&self, event_loop: &ActiveEventLoop) -> Rc<Shell> {
+        apply_theme();
+        let folder = Store::default_dir().join("Servo");
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            eprintln!("ferrite: cannot create {}: {e}", folder.display());
+        }
+        let servo = ServoBuilder::default()
+            .preferences(preferences())
+            .opts(Opts { config_dir: Some(folder), ..Opts::default() })
+            .event_loop_waker(Box::new(Waker(self.proxy.clone())))
+            .build();
+        servo.setup_logging();
+        let shell = Rc::new(Shell {
+            servo: RefCell::new(Some(servo)),
+            tabs: RefCell::default(),
+            closed: RefCell::default(),
+            front: Cell::new(None),
+            wanted: RefCell::default(),
+            proxy: self.proxy.clone(),
+            menus: Menus::install(self.proxy.clone()),
+        });
+
+        // The last session, then anything named on the command line.
+        let mut urls = with_store(|s| s.session());
+        urls.extend(std::env::args().skip(1).filter_map(|a| address::resolve(&a)));
+        if urls.is_empty() {
+            urls.push(HOME.into());
+        }
+        let last = urls.len() - 1;
+        for (n, url) in urls.into_iter().enumerate() {
+            let beside = shell.tabs.borrow().last().cloned();
+            Browser::open(&shell, event_loop, Source::Url(url), beside.as_deref(), n == 0 || n == last);
+        }
+        shell
+    }
 }
 
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.browser.is_none() {
-            self.browser = Some(Browser::new(event_loop, &self.proxy));
+        if self.shell.is_none() {
+            self.shell = Some(self.start(event_loop));
             #[cfg(feature = "selftest")]
             selftest::start(self.proxy.clone());
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Event) {
-        let Some(browser) = &self.browser else { return };
-        #[cfg(feature = "selftest")]
-        if let Event::Tick = event {
-            if selftest::tick(browser) {
-                _event_loop.exit();
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+        let Some(shell) = &self.shell else { return };
+        match event {
+            Event::Wake => {}
+            Event::Do(id, cmd) => shell.run(event_loop, id, cmd),
+            #[cfg(feature = "selftest")]
+            Event::Tick => {
+                if selftest::tick(shell) {
+                    event_loop.exit();
+                }
             }
-            return;
         }
-        browser.handle(event);
+        shell.spin(event_loop);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(b) = &self.browser else { return };
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::RedrawRequested => {
-                if let Some(view) = b.view() {
-                    view.paint();
-                    b.context.present();
-                }
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(shell) = &self.shell else { return };
+        if event == WindowEvent::CloseRequested {
+            shell.close(id, event_loop);
+        } else {
+            let tab = shell.tabs.borrow().iter().find(|t| t.window.id() == id).cloned();
+            if let Some(tab) = tab {
+                tab.window_event(event);
             }
-            WindowEvent::Resized(size) => {
-                if let Some(view) = b.view() {
-                    view.resize(size);
-                }
-            }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                if let Some(view) = b.view() {
-                    view.set_hidpi_scale_factor(Scale::new(scale_factor as f32));
-                }
-            }
-            WindowEvent::ThemeChanged(new) => {
-                if let Some(view) = b.view() {
-                    view.notify_theme_change(theme(Some(new)));
-                }
-            }
-            WindowEvent::ModifiersChanged(m) => b.modifiers.set(keys::modifiers(m.state())),
-            WindowEvent::KeyboardInput { event, .. } => {
-                b.send(InputEvent::Keyboard(keys::event(&event, b.modifiers.get())));
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                b.pointer.set(DevicePoint::new(position.x as f32, position.y as f32));
-                b.send(InputEvent::MouseMove(MouseMoveEvent::new(b.pointer.get().into())));
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                let action = match state {
-                    ElementState::Pressed => MouseButtonAction::Down,
-                    ElementState::Released => MouseButtonAction::Up,
-                };
-                let button = match button {
-                    Button::Left => MouseButton::Primary,
-                    Button::Right => MouseButton::Secondary,
-                    Button::Middle => MouseButton::Auxiliary,
-                    Button::Back => MouseButton::Back,
-                    Button::Forward => MouseButton::Forward,
-                    Button::Other(n) => MouseButton::Other(n),
-                };
-                b.send(InputEvent::MouseButton(MouseButtonEvent::new(action, button, b.pointer.get().into())));
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (x, y, mode) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x as f64 * 76.0, y as f64 * 76.0, WheelMode::DeltaLine),
-                    MouseScrollDelta::PixelDelta(d) => (d.x, d.y, WheelMode::DeltaPixel),
-                };
-                b.send(InputEvent::Wheel(WheelEvent::new(
-                    WheelDelta { x, y, z: 0.0, mode },
-                    b.pointer.get().into(),
-                    b.modifiers.get(),
-                )));
-            }
-            _ => {}
         }
-        b.servo.spin_event_loop();
+        shell.spin(event_loop);
+    }
+
+    // Also called when macOS quits the app, from the Dock or at log out.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        let Some(shell) = self.shell.take() else { return };
+        if !shell.tabs.borrow().is_empty() {
+            shell.save_session();
+        }
+        for tab in shell.tabs.take() {
+            tab.shut();
+        }
+        shell.wanted.take();
+        drop(shell.servo.take());
     }
 }
 
@@ -311,12 +349,27 @@ impl EventLoopWaker for Waker {
     }
 }
 
+/// The AppKit view and window behind a winit window.
+pub fn native(window: &Window) -> (Retained<NSView>, Retained<NSWindow>) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(handle) = window.window_handle().expect("a window handle").as_raw() else {
+        unreachable!("this version is for macOS")
+    };
+    // SAFETY: on macOS the handle is the window's live NSView.
+    let view: Retained<NSView> = unsafe { Retained::retain(handle.ns_view.as_ptr().cast()) }.expect("a view");
+    let window = view.window().expect("the view to be in a window");
+    (view, window)
+}
+
+pub fn send(tab: &Browser, event: InputEvent) {
+    if let Some(view) = tab.view() {
+        view.notify_input_event(event);
+    }
+}
+
 fn main() {
     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("encryption for HTTPS");
-    let event_loop = EventLoop::with_user_event()
-        .with_default_menu(false)
-        .build()
-        .expect("an event loop");
-    let mut app = App { proxy: event_loop.create_proxy(), browser: None };
+    let event_loop = EventLoop::with_user_event().with_default_menu(false).build().expect("an event loop");
+    let mut app = App { proxy: event_loop.create_proxy(), shell: None };
     event_loop.run_app(&mut app).expect("the event loop to finish");
 }

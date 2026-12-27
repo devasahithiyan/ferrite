@@ -10,6 +10,7 @@ description = "An experimental Ferrite that draws pages with Servo"
 servo = "0.9.0"
 winit = "0.30.13"
 euclid = "0.22"
+http = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 url = "2"
 block2 = "0.6"

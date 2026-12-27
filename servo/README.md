@@ -1,56 +1,48 @@
 # Ferrite with Servo
 
-An experiment: Ferrite's toolbar and start page, with pages drawn by
-[Servo](https://servo.org), a browser engine written in Rust, instead of WebKit.
-Use the main Ferrite for everyday browsing.
+The default Ferrite. [Servo](https://servo.org) draws the pages. `../bundle.sh`
+builds the app.
 
 ![Wikipedia drawn by Servo](screenshot.png)
 
-## Build and run
-
-You need macOS 14 or later, Xcode or its command line tools, and
-[rustup](https://rustup.rs), which picks the Rust version in
-`rust-toolchain.toml` (1.99.1).
-
-```sh
-./bundle.sh
-open "Ferrite Servo.app"
-```
-
-The first build compiles all of Servo. On an 8 GB Apple silicon Mac it took
-more than ten minutes and several GB of disk space. Later builds took about 8 seconds.
-
 ## What works
 
-One window with an address bar, Google search, back, forward, reload, page
-titles, load progress and dark mode. The self-test checks these, and that a
-click and a key press reach the page.
+Tabs, saved tabs, bookmarks, history, suggestions, Google search, zoom, dark
+mode, dropdowns, right-click menus, page dialogs, file pickers and pop-up
+blocking. The self-test covers most of these on a small local site, then opens
+Wikipedia and Google. File pickers and saved tabs are not in it.
+
+`src/main.rs` turns on Servo features that are off by default, because many sites
+need them. `src/sitefixes.js` moves Google's results out from under its sidebar.
 
 ## What doesn't
 
-- No tabs, bookmarks, history, downloads, private windows or find on page
-- No page dialogs, `<select>` menus or file pickers, and links that open a new
-  window do nothing
-- Some sites look wrong. On Wikipedia some icons are solid squares, and Google's
-  results were cut off on the left
-- The app is about 130 MB, against under 1 MB for the WebKit version. It used
-  around 430 MB of memory during the self-test
-- Security fixes for Servo only arrive when you update the `servo` version and
-  rebuild. WebKit is updated with macOS
+- No downloads, private windows, find on page or colour pickers
+- It can't be the default browser, and pages can't use the camera or microphone
+- Some sites look wrong. On Wikipedia some icons are solid squares, and icons are
+  missing on YouTube and too dark on GitHub
+- **Pages are not sandboxed.** They run inside the app's own process, so a hole in
+  Servo could expose your files. WebKit and Chrome isolate pages
+- Security fixes only arrive when you update the `servo` version and rebuild
+- The app is about 130 MB and used about 490 MB of memory with two tabs open
 
-Not tested yet: scrolling, resizing, copy and paste in pages, signing in, video.
+Not tested yet: signing in, video, and heavy web apps.
 
 ## Code
 
 | File | What it does |
 | --- | --- |
-| `src/main.rs` | The window, Servo and the events between them |
-| `src/bar.rs` | The native toolbar and menus |
+| `src/main.rs` | Shared state, Servo's settings and the event loop |
+| `src/browser.rs` | One tab: window, page, input and what the page may do |
+| `src/bar.rs` | The toolbar, suggestions and pop-up menus |
+| `src/menus.rs` | The menu bar |
+| `src/dialogs.rs` | Page dialogs, file picker and clearing data |
 | `src/keys.rs` | Keyboard events |
-| `src/selftest.rs` | `FERRITE_SHOTS=folder cargo run --release --features selftest` |
+| `src/selftest.rs` | Drives the real window, left out of normal builds |
 
-The address bar, address rules and start page come from `../src`. This folder is
-its own Cargo project, so the main browser still builds with older Rust.
+Address rules, storage, built-in pages and toolbar pieces come from `../src`.
+This folder is its own Cargo project, so the WebKit version still builds with
+older Rust.
 
 Servo does not accept AI-generated contributions, and this code was written with
 AI. Read [its policy](https://book.servo.org/policy/ai-usage.html) before sending
