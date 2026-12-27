@@ -1,33 +1,23 @@
 //! HTML for the built-in ferrite:// pages.
 
-use crate::store::{Entry, Store};
+use crate::store::{bare, Entry, Store};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const STYLE: &str = r#"
-:root{color-scheme:light dark;--bg:#f6f7f7;--fg:#1d2423;--dim:#5d6966;--line:#d9dedc;--hot:#a8431c}
-@media(prefers-color-scheme:dark){:root{--bg:#1b1f1f;--fg:#e6eae8;--dim:#98a4a1;--line:#333a39;--hot:#f0936a}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,sans-serif}
-main{max-width:680px;margin:0 auto;padding:72px 24px}
-h1{font-size:28px;font-weight:650;letter-spacing:-.02em;margin:0 0 32px}
-h2{font-size:15px;font-weight:600;margin:32px 0 6px}
-p{color:var(--dim);margin:0 0 12px;overflow-wrap:anywhere}
-ul{list-style:none;margin:0;padding:0}
-li{border-top:1px solid var(--line)}
-li a{display:flex;gap:16px;align-items:baseline;padding:9px 0;color:inherit;text-decoration:none}
-li b{font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-li span{color:var(--dim);font-size:13px;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-a:hover b{color:var(--hot)}
-a:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
-.retry{color:var(--hot)}
-"#;
+const STYLE: &str = include_str!("pages.css");
+const FILINGS: &str = include_str!("filings.js");
+const FILTER: &str = include_str!("filter.js");
 
-fn page(title: &str, body: &str) -> String {
+/// `script` runs under a nonce, so nothing else on the page can.
+fn page(title: &str, class: &str, body: &str, script: &str) -> String {
+    let nonce = RandomState::new().build_hasher().finish();
     format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
-         <meta http-equiv=Content-Security-Policy content=\"default-src 'none';style-src 'unsafe-inline'\">\
+         <meta http-equiv=Content-Security-Policy content=\"default-src 'none';style-src 'unsafe-inline';script-src 'nonce-{nonce:x}'\">\
          <meta name=viewport content='width=device-width'>\
-         <title>{title}</title><style>{STYLE}</style><main>{body}</main></html>"
+         <title>{title}</title><style>{STYLE}</style><body class='{class}'>{body}\
+         <script nonce={nonce:x}>{script}</script></html>"
     )
 }
 
@@ -40,23 +30,50 @@ pub fn escape(s: &str) -> String {
 }
 
 /// Only web addresses become links, so a stored `javascript:` URL can't run.
+fn linkable(e: &&Entry) -> bool {
+    ["http://", "https://", "file://"].iter().any(|s| e.url.starts_with(s))
+}
+
+fn site(e: &Entry) -> &str {
+    bare(&e.url).split('/').next().unwrap_or(&e.url)
+}
+
+fn name(e: &Entry) -> &str {
+    if e.title.is_empty() { bare(&e.url) } else { &e.title }
+}
+
 fn list<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> String {
     let rows: String = entries
         .into_iter()
-        .filter(|e| ["http://", "https://", "file://"].iter().any(|s| e.url.starts_with(s)))
+        .filter(linkable)
         .map(|e| {
-            let site = e.url.split("://").nth(1).unwrap_or(&e.url);
-            let site = site.split('/').next().unwrap_or(site).trim_start_matches("www.");
-            let title = if e.title.is_empty() { &e.url } else { &e.title };
             format!(
                 "<li><a href=\"{}\"><b>{}</b><span>{}</span></a>",
                 escape(&e.url),
-                escape(title),
-                escape(site)
+                escape(name(e)),
+                escape(site(e))
             )
         })
         .collect();
-    format!("<ul>{rows}</ul>")
+    format!("<ul class=list>{rows}</ul>")
+}
+
+/// Bookmarks as large targets, marked with the first letter of the site.
+fn tiles(entries: &[Entry]) -> String {
+    let rows: String = entries
+        .iter()
+        .filter(linkable)
+        .map(|e| {
+            let letter: String = site(e).chars().take(1).flat_map(char::to_uppercase).collect();
+            format!(
+                "<li><a href=\"{}\"><i aria-hidden=true>{}</i><b>{}</b></a>",
+                escape(&e.url),
+                escape(&letter),
+                escape(name(e))
+            )
+        })
+        .collect();
+    format!("<ul class=tiles>{rows}</ul>")
 }
 
 /// The page for a ferrite:// address, or `None` if there is no such page.
@@ -70,47 +87,51 @@ pub fn internal(name: &str, store: &Store, private: bool) -> Option<String> {
 }
 
 fn home(store: &Store, private: bool) -> String {
-    let mut body = String::new();
+    let mut body = String::from("<canvas aria-hidden=true></canvas><main>");
     if private {
-        body.push_str("<h1>Private window</h1><p>Pages you visit here aren't added to history, and cookies are discarded when you close the window. Downloads and bookmarks are kept.</p>");
-    } else {
-        body.push_str("<h1>Ferrite</h1>");
+        body.push_str("<h1>Private window</h1><p>Pages you visit here stay out of your history, and cookies are deleted when you close the window. Downloads and bookmarks are kept.</p>");
     }
     if !store.bookmarks.is_empty() {
         body.push_str("<h2>Bookmarks</h2>");
-        body.push_str(&list(&store.bookmarks));
+        body.push_str(&tiles(&store.bookmarks));
     }
     if !private && !store.history.is_empty() {
-        body.push_str("<h2>Recent</h2>");
-        body.push_str(&list(store.recent(8)));
+        body.push_str("<h2>Recently visited</h2>");
+        body.push_str(&list(store.recent(6)));
     }
-    if store.bookmarks.is_empty() && (private || store.history.is_empty()) {
-        body.push_str("<p>Type an address or a search above. Press ⌘D on a page to bookmark it, and it will show up here.</p>");
+    if !private && store.bookmarks.is_empty() && store.history.is_empty() {
+        body.push_str("<h1>Where to?</h1><p>Type an address or a search in the bar above. Star a page to keep it here.</p>");
     }
-    page("New Tab", &body)
+    body.push_str("</main>");
+    page("New Tab", if private { "home private" } else { "home" }, &body, FILINGS)
+}
+
+fn filterable(title: &str, kind: &str, body: &str) -> String {
+    let body = format!(
+        "<main><header><h1>{title}</h1><input type=search placeholder='Filter {kind}' aria-label='Filter {kind}'></header>{body}<p class=none hidden>Nothing matches.</p></main>"
+    );
+    page(title, "plain", &body, FILTER)
 }
 
 fn bookmarks(store: &Store) -> String {
-    let body = if store.bookmarks.is_empty() {
-        "<p>No bookmarks yet. Press ⌘D on a page to add one.</p>".to_string()
-    } else {
-        list(&store.bookmarks)
-    };
-    page("Bookmarks", &format!("<h1>Bookmarks</h1>{body}"))
+    if store.bookmarks.is_empty() {
+        return page("Bookmarks", "plain", "<main><h1>Bookmarks</h1><p>Click the star in the address bar, or press ⌘D, to bookmark a page.</p></main>", "");
+    }
+    filterable("Bookmarks", "bookmarks", &format!("<section>{}</section>", list(&store.bookmarks)))
 }
 
 fn history(store: &Store) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut body = String::from("<h1>History</h1>");
     if store.history.is_empty() {
-        body.push_str("<p>Pages you visit will be listed here.</p>");
+        return page("History", "plain", "<main><h1>History</h1><p>Pages you visit will be listed here.</p></main>", "");
     }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let day = 86_400;
     let groups = [
         ("Last 24 hours", 0, day),
         ("Last 7 days", day, 7 * day),
         ("Older", 7 * day, u64::MAX),
     ];
+    let mut body = String::new();
     for (name, from, to) in groups {
         let rows: Vec<&Entry> = store
             .history
@@ -119,20 +140,20 @@ fn history(store: &Store) -> String {
             .filter(|e| (from..to).contains(&now.saturating_sub(e.time)))
             .collect();
         if !rows.is_empty() {
-            body.push_str(&format!("<h2>{name}</h2>{}", list(rows)));
+            body.push_str(&format!("<section><h2>{name}</h2>{}</section>", list(rows)));
         }
     }
-    page("History", &body)
+    filterable("History", "history", &body)
 }
 
 pub fn error(url: &str, reason: &str) -> String {
     let body = format!(
-        "<h1>This page didn't load</h1><p>{}</p><p>{}</p><p><a class=retry href=\"{}\">Try again</a></p>",
+        "<main><h1>This page didn't load</h1><p>{}</p><p class=url>{}</p><a class=button href=\"{}\">Try again</a></main>",
         escape(reason),
         escape(url),
         escape(url)
     );
-    page("Page didn't load", &body)
+    page("Page didn't load", "error", &body, "")
 }
 
 #[cfg(test)]
@@ -150,5 +171,6 @@ mod tests {
         assert!(!html.contains("javascript:"));
         assert!(html.contains("<span>a.com</span>"));
         assert!(!error("https://x/<b>", "<i>").contains("<i>"));
+        assert!(!tiles(&[e("https://<b>/", "<u>")]).contains("<u>"));
     }
 }

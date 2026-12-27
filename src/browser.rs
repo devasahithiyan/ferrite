@@ -14,7 +14,8 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use objc2_web_kit::*;
 
-use crate::{address, app, pages, scheme};
+use crate::ui::{self, rect, Capsule, Choice, Floating, Icon, Suggestions};
+use crate::{address, app, pages, scheme, store};
 
 #[cfg(feature = "selftest")]
 #[path = "selftest.rs"]
@@ -27,16 +28,17 @@ const OBSERVED: [&str; 6] =
 pub struct Ivars {
     window: Retained<NSWindow>,
     web: Retained<WKWebView>,
-    address: Retained<NSTextField>,
-    security: Retained<NSImageView>,
-    back: Retained<NSButton>,
-    forward: Retained<NSButton>,
-    reload: Retained<NSButton>,
-    star: Retained<NSButton>,
-    progress: Retained<NSBox>,
-    find_bar: Retained<NSStackView>,
+    root: Retained<NSView>,
+    capsule: Capsule,
+    back: Retained<NSToolbarItem>,
+    forward: Retained<NSToolbarItem>,
+    new_tab: Retained<NSToolbarItem>,
+    library: Retained<NSToolbarItem>,
+    suggestions: Suggestions,
+    find: Floating,
     find_field: Retained<NSTextField>,
     find_result: Retained<NSTextField>,
+    toast: Floating,
     status: Retained<NSTextField>,
     private: bool,
     showing_error: Cell<bool>,
@@ -58,11 +60,26 @@ define_class!(
     impl Browser {
         #[unsafe(method(goToAddress:))]
         fn go_to_address(&self, _: Option<&AnyObject>) {
-            let text = self.ivars().address.stringValue().to_string();
-            if let Some(url) = address::resolve(&text) {
+            let i = self.ivars();
+            let typed = || address::resolve(&i.capsule.field.stringValue().to_string());
+            if let Some(url) = i.suggestions.url(None).or_else(typed) {
                 self.focus_page();
                 self.load(&url);
             }
+        }
+
+        #[unsafe(method(pickSuggestion:))]
+        fn pick_suggestion(&self, row: &NSButton) {
+            if let Some(url) = self.ivars().suggestions.url(Some(row.tag() as usize)) {
+                self.focus_page();
+                self.load(&url);
+            }
+        }
+
+        #[unsafe(method(addressFocused))]
+        fn address_focused(&self) {
+            let i = self.ivars();
+            i.capsule.set_focused(i.capsule.field.currentEditor().is_some());
         }
 
         #[unsafe(method(focusAddress:))]
@@ -121,6 +138,9 @@ define_class!(
             let added = app::with_store(|s| s.toggle_bookmark(&url, &self.title()));
             self.say(if added { "Bookmark added." } else { "Bookmark removed." });
             self.sync();
+            if added {
+                self.ivars().capsule.star.bounce();
+            }
         }
 
         #[unsafe(method(zoomPageIn:))]
@@ -177,7 +197,7 @@ define_class!(
 
         #[unsafe(method(clearStatus))]
         fn clear_status(&self) {
-            self.ivars().status.setHidden(true);
+            self.ivars().toast.hide();
         }
 
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
@@ -194,6 +214,11 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn became_key(&self, _: &NSNotification) {
             self.sync();
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn resized(&self, _: &NSNotification) {
+            self.ivars().suggestions.panel.hide();
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -220,18 +245,86 @@ define_class!(
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn command(&self, control: &NSControl, _view: &NSTextView, command: Sel) -> bool {
             let escape = command == sel!(cancelOperation:);
-            if escape && ptr::eq(control, &**self.ivars().find_field as *const NSControl) {
-                self.close_find();
-            } else if escape {
+            let list = &self.ivars().suggestions;
+            if ptr::eq(control, &**self.ivars().find_field as *const NSControl) {
+                if escape {
+                    self.close_find();
+                }
+                return escape.into();
+            }
+            if list.panel.is_open() {
+                let step = [(sel!(moveDown:), 1), (sel!(moveUp:), -1)].into_iter().find(|(s, _)| *s == command);
+                if let Some((_, by)) = step {
+                    list.step(by);
+                } else if escape {
+                    list.panel.hide();
+                }
+                return (escape || step.is_some()).into();
+            }
+            if escape {
                 control.abortEditing();
                 self.focus_page();
                 self.sync();
             }
-            escape
+            escape.into()
+        }
+
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_changed(&self, note: &NSNotification) {
+            if self.is_address(note) {
+                self.suggest();
+            }
+        }
+
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn text_ended(&self, note: &NSNotification) {
+            if self.is_address(note) {
+                self.ivars().suggestions.panel.hide();
+                // Re-focusing the field also ends the previous edit, so look
+                // again once the change has settled.
+                unsafe { self.performSelector_withObject_afterDelay(sel!(addressFocused), None, 0.0) };
+            }
         }
     }
 
     unsafe impl NSTextFieldDelegate for Browser {}
+
+    unsafe impl NSToolbarDelegate for Browser {
+        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
+        fn toolbar_item(&self, _: &NSToolbar, id: &NSString, _insert: bool) -> Option<Retained<NSToolbarItem>> {
+            let i = self.ivars();
+            match id.to_string().as_str() {
+                "back" => Some(i.back.clone()),
+                "forward" => Some(i.forward.clone()),
+                "newTab" => Some(i.new_tab.clone()),
+                "library" => Some(i.library.clone()),
+                "private" => {
+                    let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
+                    item.setTitle(ns_string!("Private"));
+                    item.setToolTip(Some(ns_string!("Pages here stay out of your history")));
+                    Some(item)
+                }
+                "address" => {
+                    let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
+                    item.setView(Some(&i.capsule.view));
+                    item.setBordered(false);
+                    item.setVisibilityPriority(NSToolbarItemVisibilityPriorityHigh);
+                    Some(item)
+                }
+                _ => None,
+            }
+        }
+
+        #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
+        fn default_items(&self, _: &NSToolbar) -> Retained<NSArray<NSString>> {
+            toolbar_ids(self.ivars().private)
+        }
+
+        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
+        fn allowed_items(&self, _: &NSToolbar) -> Retained<NSArray<NSString>> {
+            toolbar_ids(self.ivars().private)
+        }
+    }
 
     unsafe impl WKNavigationDelegate for Browser {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -482,22 +575,28 @@ impl Browser {
             i.web.setNavigationDelegate(Some(ProtocolObject::from_ref(self)));
             i.web.setUIDelegate(Some(ProtocolObject::from_ref(self)));
             for (control, action) in [
-                (&**i.back as &NSControl, sel!(pageBack:)),
-                (&**i.forward, sel!(pageForward:)),
-                (&**i.reload, sel!(reloadOrStop:)),
-                (&**i.star, sel!(toggleBookmark:)),
-                (&**i.address, sel!(goToAddress:)),
+                (&**i.capsule.reload.button as &NSControl, sel!(reloadOrStop:)),
+                (&**i.capsule.star.button, sel!(toggleBookmark:)),
+                (&***i.capsule.field, sel!(goToAddress:)),
                 (&**i.find_field, sel!(findNext:)),
             ] {
                 control.setTarget(Some(self));
                 control.setAction(Some(action));
             }
-            for field in [&i.address, &i.find_field] {
-                field.setDelegate(Some(ProtocolObject::from_ref(self)));
-                if let Some(cell) = field.cell() {
-                    cell.setSendsActionOnEndEditing(false);
-                }
+            for (item, action) in [(&i.back, sel!(pageBack:)), (&i.forward, sel!(pageForward:))] {
+                item.setAutovalidates(false);
+                item.setNavigational(true);
+                item.setTarget(Some(self));
+                item.setAction(Some(action));
             }
+            i.new_tab.setAction(Some(sel!(newTab:)));
+            for field in [&**i.capsule.field as &NSTextField, &i.find_field] {
+                field.setDelegate(Some(ProtocolObject::from_ref(self)));
+            }
+            let bar = NSToolbar::initWithIdentifier(NSToolbar::alloc(self.mtm()), if i.private { ns_string!("private") } else { ns_string!("browser") });
+            bar.setDelegate(Some(ProtocolObject::from_ref(self)));
+            bar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+            i.window.setToolbar(Some(&bar));
             for key in OBSERVED {
                 i.web.addObserver_forKeyPath_options_context(
                     self,
@@ -570,19 +669,30 @@ impl Browser {
         i.window.setTitle(&NSString::from_str(&title));
 
         // Don't overwrite an address that is being typed.
-        if i.address.currentEditor().is_none() {
-            let shown = if url == HOME || url == "about:blank" { "" } else { &url };
-            i.address.setStringValue(&NSString::from_str(shown));
+        if i.capsule.field.currentEditor().is_none() {
+            i.capsule.set_url(if url == HOME || url == "about:blank" { "" } else { &url });
         }
         let (loading, progress) = unsafe {
             i.back.setEnabled(i.web.canGoBack());
             i.forward.setEnabled(i.web.canGoForward());
             (i.web.isLoading(), i.web.estimatedProgress())
         };
-        set_symbol(&i.reload, if loading { "xmark" } else { "arrow.clockwise" }, if loading { "Stop" } else { "Reload" });
-        let saved = app::with_store(|s| s.is_bookmarked(&url));
-        set_symbol(&i.star, if saved { "star.fill" } else { "star" }, if saved { "Remove bookmark" } else { "Add bookmark" });
-        i.star.setEnabled(is_web(&url));
+        if loading {
+            i.capsule.reload.show("xmark", "Stop");
+        } else {
+            i.capsule.reload.show("arrow.clockwise", "Reload");
+        }
+        i.capsule.set_progress(loading, progress);
+
+        let star = &i.capsule.star;
+        if app::with_store(|s| s.is_bookmarked(&url)) {
+            star.show("star.fill", "Remove bookmark");
+            star.tint(&NSColor::systemYellowColor());
+        } else {
+            star.show("star", "Add bookmark");
+            star.tint(&NSColor::secondaryLabelColor());
+        }
+        star.view.setHidden(!is_web(&url));
 
         let secure = url.starts_with("https://") && unsafe { i.web.hasOnlySecureContent() };
         let (symbol, hint) = if secure {
@@ -592,12 +702,41 @@ impl Browser {
         } else {
             ("magnifyingglass", "Type an address or a search")
         };
-        i.security.setImage(symbol_image(symbol, hint).as_deref());
-        i.security.setToolTip(Some(&NSString::from_str(hint)));
+        i.capsule.security.show(symbol, hint);
+        i.capsule.security.view.setToolTip(Some(&NSString::from_str(hint)));
+    }
 
-        let width = i.window.contentView().map_or(0.0, |v| v.frame().size.width);
-        i.progress.setHidden(!loading);
-        i.progress.setFrame(rect(0.0, 0.0, width * progress, 2.0));
+    fn is_address(&self, note: &NSNotification) -> bool {
+        let field: *const AnyObject = (&***self.ivars().capsule.field as *const NSControl).cast();
+        note.object().map_or(false, |o| ptr::eq(&*o, field))
+    }
+
+    /// Fills the list under the address bar from what's typed so far.
+    fn suggest(&self) {
+        let i = self.ivars();
+        let typed = i.capsule.field.stringValue().to_string();
+        let Some(url) = address::resolve(&typed) else { return i.suggestions.panel.hide() };
+        let search = url == address::search(&typed);
+        let mut choices = vec![Choice {
+            symbol: if search { "magnifyingglass" } else { "globe" },
+            title: typed.trim().to_string(),
+            detail: if search { format!("Search {}", address::SEARCH_NAME) } else { "Open address".into() },
+            url: url.clone(),
+        }];
+        let same = |a: &str| store::bare(a).trim_end_matches('/') == store::bare(&url).trim_end_matches('/');
+        let found = app::with_store(|s| s.suggest(&typed, 6));
+        choices.extend(found.into_iter().filter(|s| !same(&s.url)).map(|s| {
+            let short = store::bare(&s.url).trim_end_matches('/').to_string();
+            Choice {
+                symbol: if s.bookmark { "star.fill" } else { "clock" },
+                title: if s.title.is_empty() { short.clone() } else { s.title },
+                detail: short,
+                url: s.url,
+            }
+        }));
+        let capsule = &i.capsule.view;
+        let at = capsule.convertRect_toView(capsule.bounds(), Some(&i.root));
+        i.suggestions.show(choices, at.origin.x, i.root.frame().size.height, at.size.width, self);
     }
 
     fn zoom(&self, step: Option<f64>) {
@@ -629,10 +768,13 @@ impl Browser {
     /// Shows a short message at the bottom of the window.
     pub fn say(&self, message: &str) {
         let status = &self.ivars().status;
-        status.setStringValue(&NSString::from_str(&format!("  {message}")));
-        status.setHidden(false);
+        status.setStringValue(&NSString::from_str(message));
+        let page = self.ivars().root.frame().size;
+        let width = (status.intrinsicContentSize().width.ceil() + 44.0).min(page.width - 40.0);
+        status.setFrame(rect(18.0, 10.0, width - 36.0, 18.0));
+        self.ivars().toast.show(rect((page.width - width) / 2.0, 22.0, width, 38.0));
         unsafe {
-            NSObject::cancelPreviousPerformRequestsWithTarget(self);
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(self, sel!(clearStatus), None);
             self.performSelector_withObject_afterDelay(sel!(clearStatus), None, 5.0);
         }
     }
@@ -661,16 +803,21 @@ impl Browser {
     }
 
     fn select_address(&self) {
-        unsafe { self.ivars().address.selectText(None) };
+        unsafe {
+            self.ivars().capsule.field.selectText(None);
+            // Selecting this way does not go through becomeFirstResponder.
+            self.performSelector_withObject_afterDelay(sel!(addressFocused), None, 0.0);
+        }
     }
 
     fn open_find(&self) {
-        self.ivars().find_bar.setHidden(false);
+        let page = self.ivars().root.frame().size;
+        self.ivars().find.show(rect(page.width - 372.0, page.height - 56.0, 360.0, 44.0));
         unsafe { self.ivars().find_field.selectText(None) };
     }
 
     fn close_find(&self) {
-        self.ivars().find_bar.setHidden(true);
+        self.ivars().find.hide();
         self.focus_page();
     }
 
@@ -746,71 +893,65 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
         web
     };
 
-    let back = button("chevron.left", "Back", mtm);
-    let forward = button("chevron.right", "Forward", mtm);
-    let reload = button("arrow.clockwise", "Reload", mtm);
-    let star = button("star", "Add bookmark", mtm);
-    let security = NSImageView::new(mtm);
-    fix_width(&security, 16.0);
-    let address = field("Search or enter address", mtm);
-    let toolbar = row(&[&back, &forward, &reload, &security, &address, &star], mtm);
+    let root = NSView::initWithFrame(NSView::alloc(mtm), frame);
+    web.setAutoresizingMask(ui::fill());
+    root.addSubview(&web);
 
-    let progress = NSBox::new(mtm);
-    progress.setBoxType(NSBoxType::Custom);
-    progress.setBorderWidth(0.0);
-    progress.setFillColor(&NSColor::controlAccentColor());
-    let track = NSView::new(mtm);
-    track.addSubview(&progress);
-    fix_height(&track, 2.0);
-
-    let find_field = field("Find on page", mtm);
-    let find_result = NSTextField::labelWithString(ns_string!(""), mtm);
-    let previous = button("chevron.up", "Previous match", mtm);
-    let next = button("chevron.down", "Next match", mtm);
-    let done = button("xmark", "Close", mtm);
-    // No target: these travel up the responder chain to the window's delegate.
-    unsafe {
-        previous.setAction(Some(sel!(findPrevious:)));
-        next.setAction(Some(sel!(findNext:)));
-        done.setAction(Some(sel!(hideFind:)));
+    let find = Floating::new(8.0, mtm);
+    find.view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin);
+    find.view.setFrame(rect(0.0, 0.0, 360.0, 44.0));
+    let find_field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(16.0, 13.0, 160.0, 18.0));
+    find_field.setPlaceholderString(Some(ns_string!("Find on page")));
+    ui::plain_field(&find_field);
+    let find_result = ui::label("", mtm);
+    find_result.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    find_result.setFrame(rect(180.0, 13.0, 78.0, 18.0));
+    find.body.addSubview(&find_field);
+    find.body.addSubview(&find_result);
+    for (n, (symbol, hint, action)) in [
+        ("chevron.up", "Previous match", sel!(findPrevious:)),
+        ("chevron.down", "Next match", sel!(findNext:)),
+        ("xmark", "Close", sel!(hideFind:)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let icon = Icon::new(symbol, hint, 28.0, mtm);
+        icon.view.setFrameOrigin(NSPoint::new(262.0 + 30.0 * n as f64, 8.0));
+        // No target: these travel up the responder chain to the window's delegate.
+        unsafe { icon.button.setAction(Some(action)) };
+        find.body.addSubview(&icon.view);
     }
-    let find_bar = row(&[&find_field, &find_result, &previous, &next, &done], mtm);
-    find_bar.setHidden(true);
 
-    let status = NSTextField::labelWithString(ns_string!(""), mtm);
-    status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    let toast = Floating::new(-10.0, mtm);
+    toast.view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin);
+    let status = ui::label("", mtm);
     status.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-    status.setHidden(true);
-    fix_height(&status, 22.0);
-    status.setContentCompressionResistancePriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+    toast.body.addSubview(&status);
 
-    let column = NSStackView::new(mtm);
-    column.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    column.setAlignment(NSLayoutAttribute::Leading);
-    column.setDistribution(NSStackViewDistribution::Fill);
-    column.setSpacing(0.0);
-    for view in [&**toolbar as &NSView, &track, &find_bar, &web, &status] {
-        view.setTranslatesAutoresizingMaskIntoConstraints(false);
-        column.addArrangedSubview(view);
-        view.widthAnchor().constraintEqualToAnchor(&column.widthAnchor()).setActive(true);
+    let suggestions = Suggestions::new(mtm);
+    for floating in [&find, &toast, &suggestions.panel] {
+        root.addSubview(&floating.view);
     }
-    web.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Vertical);
-    window.setContentView(Some(&column));
+    window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    window.setContentView(Some(&root));
     window.setInitialFirstResponder(Some(&web));
 
     Ivars {
         window,
         web,
-        address,
-        security,
-        back,
-        forward,
-        reload,
-        star,
-        progress,
-        find_bar,
+        root,
+        capsule: Capsule::new(mtm),
+        back: ui::toolbar_item("back", "chevron.left", "Back", mtm),
+        forward: ui::toolbar_item("forward", "chevron.right", "Forward", mtm),
+        new_tab: ui::toolbar_item("newTab", "plus", "New tab", mtm),
+        library: ui::library_item(mtm),
+        suggestions,
+        find,
         find_field,
         find_result,
+        toast,
         status,
         private,
         showing_error: Cell::new(false),
@@ -818,67 +959,13 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
     }
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
-    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
-}
-
-fn fix_width(view: &NSView, width: f64) {
-    view.widthAnchor().constraintEqualToConstant(width).setActive(true);
-}
-
-fn fix_height(view: &NSView, height: f64) {
-    view.heightAnchor().constraintEqualToConstant(height).setActive(true);
-}
-
-fn symbol_image(name: &str, description: &str) -> Option<Retained<NSImage>> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(name),
-        Some(&NSString::from_str(description)),
-    )
-}
-
-fn set_symbol(button: &NSButton, name: &str, hint: &str) {
-    button.setImage(symbol_image(name, hint).as_deref());
-    button.setToolTip(Some(&NSString::from_str(hint)));
-}
-
-fn button(symbol: &str, hint: &str, mtm: MainThreadMarker) -> Retained<NSButton> {
-    let b = NSButton::new(mtm);
-    b.setTitle(ns_string!(""));
-    b.setImagePosition(NSCellImagePosition::ImageOnly);
-    b.setBezelStyle(NSBezelStyle::Toolbar);
-    b.setShowsBorderOnlyWhileMouseInside(true);
-    set_symbol(&b, symbol, hint);
-    fix_width(&b, 30.0);
-    b
-}
-
-fn field(placeholder: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
-    let f = NSTextField::textFieldWithString(ns_string!(""), mtm);
-    f.setPlaceholderString(Some(&NSString::from_str(placeholder)));
-    f.setBezelStyle(NSTextFieldBezelStyle::RoundedBezel);
-    f.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-    f.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-    f.setContentCompressionResistancePriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-    if let Some(cell) = f.cell() {
-        cell.setUsesSingleLineMode(true);
-        cell.setScrollable(true);
+fn toolbar_ids(private: bool) -> Retained<NSArray<NSString>> {
+    let mut ids = vec!["back", "forward", "address", "newTab", "library"];
+    if private {
+        ids.insert(2, "private");
     }
-    f
-}
-
-fn row(views: &[&NSView], mtm: MainThreadMarker) -> Retained<NSStackView> {
-    let r = NSStackView::new(mtm);
-    r.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-    r.setDistribution(NSStackViewDistribution::Fill);
-    r.setAlignment(NSLayoutAttribute::CenterY);
-    r.setSpacing(6.0);
-    r.setEdgeInsets(NSEdgeInsets { top: 0.0, left: 10.0, bottom: 0.0, right: 10.0 });
-    for view in views {
-        r.addArrangedSubview(view);
-    }
-    fix_height(&r, 40.0);
-    r
+    let ids: Vec<_> = ids.into_iter().map(NSString::from_str).collect();
+    NSArray::from_retained_slice(&ids)
 }
 
 fn ns_url(text: &str) -> Option<Retained<NSURL>> {

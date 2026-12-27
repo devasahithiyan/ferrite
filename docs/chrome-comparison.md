@@ -19,7 +19,7 @@ WebKit, which comes with macOS and also powers Safari. So:
 | --- | --- | --- |
 | Engine | WebKit, from macOS | Blink and V8, included |
 | Size on the Mac it was built on | about 0.7 MB | about 1.5 GB |
-| Own code | about 2,000 lines of Rust | millions of lines, mostly C++ |
+| Own code | about 2,800 lines of Rust | millions of lines, mostly C++ |
 | Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
 | Updates | rebuild it yourself | automatic |
 | Tabs, bookmarks, history, find, zoom | yes | yes |
@@ -27,10 +27,11 @@ WebKit, which comes with macOS and also powers Safari. So:
 | Downloads | saves files, no list or pause | full manager |
 | Restore tabs | always | optional |
 | Tab groups, pinned tabs, tab search | no | yes |
-| Address bar suggestions | no | yes |
-| Default search | DuckDuckGo, changed in code | Google, changed in settings |
+| Address bar suggestions | from bookmarks and history | also from the web |
+| Default search | Google, changed in code | Google, changed in settings |
 | Extensions | no | yes |
 | Saved passwords and autofill | no | yes |
+| Passkeys | no, needs permission from Apple | yes |
 | Sync between devices | no | yes, with a Google account |
 | Profiles | no | yes |
 | Translation | no | yes |
@@ -56,8 +57,7 @@ review.
 
 ## Not tested in Ferrite
 
-- Signing in with Google, which can refuse browsers it doesn't recognise
-- Passkeys
+- Signing in with Google by password, which can refuse browsers it doesn't recognise
 - Protected video such as Netflix
 - Video calls
 - Speed and memory use compared with Chrome

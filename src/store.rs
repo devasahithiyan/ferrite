@@ -1,5 +1,6 @@
 //! History, bookmarks and the last session, kept as tab-separated text files.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
@@ -11,6 +12,13 @@ pub struct Entry {
     pub time: u64,
     pub url: String,
     pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggestion {
+    pub url: String,
+    pub title: String,
+    pub bookmark: bool,
 }
 
 pub struct Store {
@@ -86,6 +94,41 @@ impl Store {
         self.history.iter().rev().filter(|e| seen.insert(&e.url)).take(limit).collect()
     }
 
+    /// Saved pages matching everything typed, best first: how well it matches,
+    /// then bookmarks, then how often it was visited, then how recently.
+    pub fn suggest(&self, typed: &str, limit: usize) -> Vec<Suggestion> {
+        let typed = typed.trim().to_lowercase();
+        let words: Vec<&str> = bare(&typed).split_whitespace().collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let mut found: HashMap<&str, (Suggestion, (u8, bool, usize, usize))> = HashMap::new();
+        let saved = self.bookmarks.iter().map(|e| (e, true));
+        for (at, (e, bookmark)) in self.history.iter().map(|e| (e, false)).chain(saved).enumerate() {
+            let url = e.url.to_lowercase();
+            let (address, title) = (bare(&url), e.title.to_lowercase());
+            if !words.iter().all(|w| address.contains(w) || title.contains(w)) {
+                continue;
+            }
+            let quality = if address.starts_with(words[0]) {
+                2
+            } else {
+                u8::from(title.split_whitespace().any(|t| t.starts_with(words[0])))
+            };
+            let (item, rank) = found.entry(&e.url).or_insert_with(|| {
+                (Suggestion { url: e.url.clone(), title: String::new(), bookmark }, (0, false, 0, 0))
+            });
+            if !e.title.is_empty() {
+                item.title = e.title.clone();
+            }
+            item.bookmark |= bookmark;
+            *rank = (rank.0.max(quality), item.bookmark, rank.2 + 1, at);
+        }
+        let mut found: Vec<_> = found.into_values().collect();
+        found.sort_by(|a, b| b.1.cmp(&a.1));
+        found.into_iter().take(limit).map(|(s, _)| s).collect()
+    }
+
     pub fn save_session(&self, urls: &[String]) {
         let entries: Vec<Entry> = urls.iter().map(|u| entry(u, "")).collect();
         self.save("session.tsv", &entries);
@@ -100,6 +143,12 @@ impl Store {
             eprintln!("ferrite: cannot save {name}: {e}");
         }
     }
+}
+
+/// An address without the parts people don't type.
+pub fn bare(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.strip_prefix("www.").unwrap_or(rest)
 }
 
 fn entry(url: &str, title: &str) -> Entry {
@@ -176,6 +225,27 @@ mod tests {
         }
         let urls: Vec<_> = s.recent(9).iter().map(|e| e.url.as_str()).collect();
         assert_eq!(urls, ["c", "a", "b"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn suggestions_are_ranked_and_unique() {
+        let dir = temp("suggest");
+        let mut s = Store::open(dir.clone());
+        s.visit("https://news.example/rust", "Daily news");
+        s.visit("https://www.rust-lang.org/", "Rust");
+        s.visit("https://other.example/", "Nothing");
+        s.visit("https://www.rust-lang.org/", "Rust");
+        s.toggle_bookmark("https://blog.example/", "Rust blog");
+        let urls = |q: &str| s.suggest(q, 9).into_iter().map(|x| x.url).collect::<Vec<_>>();
+        assert_eq!(
+            urls("Rust"),
+            ["https://www.rust-lang.org/", "https://blog.example/", "https://news.example/rust"]
+        );
+        assert_eq!(urls("rust daily"), ["https://news.example/rust"]);
+        assert_eq!(urls("https://www.rust-l"), ["https://www.rust-lang.org/"]);
+        assert!(s.suggest("blog", 1)[0].bookmark);
+        assert!(urls("  ").is_empty() && urls("zebra").is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -6,6 +6,8 @@ downloads are Rust.
 
 ![Ferrite showing a Wikipedia article](docs/screenshot.png)
 
+![The start page, with iron filings lined up around a magnet](docs/start-page.png)
+
 See [how it compares with Chrome](docs/chrome-comparison.md) and
 [how the code works](docs/architecture.md).
 
@@ -28,8 +30,9 @@ that Mac instead.
 ## Features
 
 - Tabs, including reopening closed tabs and restoring tabs at the next start
-- One bar for addresses and searches (DuckDuckGo)
-- Bookmarks and history, with built-in pages for both
+- One bar for addresses and searches (Google), with suggestions from your
+  bookmarks and history
+- Bookmarks and history, with pages you can filter
 - Private windows, with separate cookies and no history
 - Downloads, saved to your Downloads folder without overwriting files
 - Find on page, page zoom, full screen, swipe to go back
@@ -43,6 +46,7 @@ that Mac instead.
 | ⌘T, ⌘W, ⇧⌘T | New tab, close tab, reopen closed tab |
 | ⌘N, ⇧⌘N | New window, new private window |
 | ⌘L | Go to the address bar |
+| ↑, ↓, Return | Choose a suggestion |
 | ⌘1 to ⌘8, ⌘9 | Go to that tab, go to the last tab |
 | ⌘[, ⌘] | Back, forward |
 | ⌘R | Reload |
@@ -61,7 +65,7 @@ Browsing Data** deletes history, cookies and caches, and keeps bookmarks.
 
 Set `FERRITE_DATA_DIR` to keep the text files somewhere else.
 
-To use another search engine, change `SEARCH` in `src/address.rs` and rebuild.
+To use another search engine, change `SEARCH` and `SEARCH_NAME` in `src/address.rs` and rebuild.
 
 ## Tests
 

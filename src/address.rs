@@ -1,7 +1,9 @@
 //! Turns what the user typed in the address bar into a URL to load.
 
+/// The name shown in address suggestions.
+pub const SEARCH_NAME: &str = "Google";
 /// `%s` is replaced with the encoded query. Change this to use another engine.
-pub const SEARCH: &str = "https://duckduckgo.com/?q=%s";
+pub const SEARCH: &str = "https://www.google.com/search?q=%s";
 
 pub fn resolve(input: &str) -> Option<String> {
     let text = input.trim();
@@ -24,7 +26,11 @@ pub fn resolve(input: &str) -> Option<String> {
             Host::None => {}
         }
     }
-    Some(SEARCH.replace("%s", &encode(text, b"")))
+    Some(search(text))
+}
+
+pub fn search(text: &str) -> String {
+    SEARCH.replace("%s", &encode(text.trim(), b""))
 }
 
 enum Host {
@@ -110,10 +116,10 @@ mod tests {
 
     #[test]
     fn everything_else_is_a_search() {
-        assert_eq!(r("rust lang"), "https://duckduckgo.com/?q=rust%20lang");
-        assert_eq!(r("c++ & c#"), "https://duckduckgo.com/?q=c%2B%2B%20%26%20c%23");
+        assert_eq!(r("rust lang"), "https://www.google.com/search?q=rust%20lang");
+        assert_eq!(r("c++ & c#"), "https://www.google.com/search?q=c%2B%2B%20%26%20c%23");
         for s in ["rust", "3.14", "me@example.com", "javascript:alert(1)", "a..com", "what is example.com"] {
-            assert!(r(s).starts_with("https://duckduckgo.com/"), "{s}");
+            assert!(r(s).starts_with("https://www.google.com/search"), "{s}");
         }
     }
 }

@@ -58,7 +58,7 @@ fn js(code: &str) -> bool {
 
 fn enter(text: &str) -> bool {
     let tab = now();
-    let field = &tab.ivars().address;
+    let field = &tab.ivars().capsule.field;
     tab.select_address();
     field.setStringValue(&NSString::from_str(text));
     unsafe { field.sendAction_to(field.action(), field.target().as_deref()) }
@@ -67,14 +67,14 @@ fn enter(text: &str) -> bool {
 /// The page is loaded and the address bar agrees.
 fn at(url: &str) -> bool {
     let tab = now();
-    let shown = tab.ivars().address.stringValue().to_string();
+    let shown = tab.ivars().capsule.field.stringValue().to_string();
     tab.url() == url && !unsafe { tab.ivars().web.isLoading() } && (url == HOME || shown == url)
 }
 
 fn status(text: &str) -> bool {
     let tab = now();
     let s = &tab.ivars().status;
-    !s.isHidden() && s.stringValue().to_string().contains(text)
+    tab.ivars().toast.is_open() && s.stringValue().to_string().contains(text)
 }
 
 fn tab_count() -> usize {
@@ -116,11 +116,16 @@ fn steps(site: String) -> Vec<Step> {
     };
     vec![
         s("  starts on the home page", || at(HOME) && app::tabs().len() == 1),
+        s("  address bar is ready for typing", || {
+            let tab = now();
+            tab.ivars().capsule.field.currentEditor().is_some() && tab.ivars().capsule.looks_focused()
+        }),
         s("picture: home", || shot("home")),
         s("type an address", go("one")),
         s("  page loads", is_at("one")),
         s("  bookmark it", || menu(sel!(toggleBookmark:)) && status("Bookmark added")),
         s("picture: page", || shot("page")),
+        s("  address bar loses its outline", || !now().ivars().capsule.looks_focused()),
         s("follow a link", || js("document.querySelector('#two').click()")),
         s("  arrives", is_at("two")),
         s("back", || menu(sel!(pageBack:))),
@@ -139,7 +144,7 @@ fn steps(site: String) -> Vec<Step> {
         }),
         s("  message clears", || now().ivars().find_result.stringValue().is_empty()),
         s("picture: find", || shot("find")),
-        s("close find", || menu(sel!(hideFind:)) && now().ivars().find_bar.isHidden()),
+        s("close find", || menu(sel!(hideFind:)) && !now().ivars().find.is_open()),
         s("zoom", || menu(sel!(zoomPageIn:)) && status("Zoom 110%") && menu(sel!(zoomPageReset:))),
         s("target=_blank link", || js("document.querySelector('#blank').click()")),
         s("  opens a tab", is_at("one")),
@@ -157,6 +162,22 @@ fn steps(site: String) -> Vec<Step> {
         s("  one left", || app::tabs().len() == 1),
         s("reopen closed tab", || menu(sel!(reopenTab:))),
         s("  is back", is_at("one")),
+        s("type part of an address", || {
+            let tab = now();
+            tab.select_address();
+            tab.ivars().capsule.field.setStringValue(ns_string!("page"));
+            tab.suggest();
+            tab.ivars().suggestions.step(1);
+            tab.ivars().suggestions.panel.is_open()
+        }),
+        s("  suggests a visited page", || now().ivars().suggestions.url(None).map_or(false, |u| u.contains("127.0.0.1"))),
+        s("picture: suggestions", || shot("suggestions")),
+        s("press return", || {
+            let field = now().ivars().capsule.field.clone();
+            unsafe { field.sendAction_to(field.action(), field.target().as_deref()) }
+        }),
+        s("  opens it", || now().title().starts_with("Page") && !now().ivars().suggestions.panel.is_open()),
+        s("address bar fills the toolbar", || now().ivars().capsule.view.frame().size.width > 700.0),
         s("unreachable site", || enter("localhost:59999")),
         s("  shows the error page", || now().title() == "Page didn't load"),
         s("picture: error", || shot("error")),

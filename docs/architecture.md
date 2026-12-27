@@ -7,9 +7,10 @@ There is no JavaScript interface layer and no cross-platform toolkit.
 | --- | --- |
 | `src/app.rs` | Menus, shared state, starting and quitting |
 | `src/browser.rs` | One tab: toolbar, page, dialogs, downloads |
+| `src/ui.rs` | The toolbar pieces, floating panels and animations |
 | `src/address.rs` | Decides whether typed text is an address or a search |
 | `src/store.rs` | History, bookmarks and the saved session |
-| `src/pages.rs` | HTML for the home, history, bookmarks and error pages |
+| `src/pages.rs` | HTML for the home, history, bookmarks and error pages, with `pages.css`, `filter.js` and `filings.js` |
 | `src/scheme.rs` | Serves those pages to WebKit as `ferrite://` addresses |
 | `src/selftest.rs` | Test that drives the real window, left out of normal builds |
 
@@ -30,6 +31,16 @@ removes itself from the list when its window closes.
    `Browser::sync` updates the toolbar to match.
 4. When the page finishes, the visit is added to history. The title can arrive
    slightly later, so it is updated separately.
+
+## Look and motion
+
+Ferrite is a magnetic ceramic, so the start page is a field of iron filings that
+lines up with the pointer. It stops drawing when nothing moves. The rest is kept
+plain: greys, and a magnet's blue and red.
+
+Animations only answer something you did, and go through `ui::animate`, which
+makes them instant when Reduce Motion is on. The find bar, messages and
+suggestions are `ui::Floating` panels, so opening one never moves the page.
 
 ## Decisions worth knowing
 
