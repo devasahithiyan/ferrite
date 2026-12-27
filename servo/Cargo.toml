@@ -1,0 +1,27 @@
+[package]
+name = "ferrite-servo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "An experimental Ferrite that draws pages with Servo"
+
+[dependencies]
+servo = "0.9.0"
+winit = "0.30.13"
+euclid = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+url = "2"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-quartz-core = "0.3"
+
+[features]
+# Loads a few sites, saves pictures of them and quits.
+selftest = []
+
+# Not part of the main browser's build, which uses an older Rust.
+[workspace]
