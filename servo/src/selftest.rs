@@ -37,6 +37,8 @@ fn page(path: &str) -> &'static str {
         "/long" => "<title>Long</title><style>*{margin:0}</style><div style='height:6000px;background:linear-gradient(red,blue)'></div>",
         "/ask" => "<title>Ask</title><body onclick=\"document.title=confirm('Sure?')?'yes':'no'\" style='height:100vh'>",
         "/form" => "<title>Form</title><style>*{margin:0}input,select{display:block;width:600px;height:100px;font-size:40px}</style><input id=t><select id=s><option>Red<option>Green<option>Blue</select>",
+        "/plain" => "<title>Plain</title><p>Text <a href=/two>link</a>",
+        "/dark" => "<title>Dark</title><meta name=color-scheme content='light dark'><style>.i{fill:currentColor}b{color:#0f0}</style>Text <b><svg id=v class=i width=40 height=40><path d='M0 0h40v40H0z'/></svg></b>",
         "/popup" => "<title>Popup</title><script>open('/three')</script>",
         "/peek" => "<title>Peek</title><iframe src='ferrite://history' onload=\"try{document.title=this.contentDocument.body.innerText}catch(e){document.title='blocked'}\"></iframe><script>setTimeout(()=>location='ferrite://history',500)</script>",
         _ => "<title>Missing</title>",
@@ -171,7 +173,9 @@ fn steps(site: String) -> Vec<Step> {
         s("  suggests", |b| now(b).bar.suggesting()),
         rest(),
         s("picture: suggestions", shot("suggestions")),
-        s("click a link to a new tab", |b| { now(b).bar.click(100.0, 150.0, false); true }),
+        s("page with a new-tab link", go("one")),
+        s("  is open", at("one")),
+        s("click a link to a new tab", |b| { println!("     active={}", now(b).bar.is_key()); now(b).bar.click(100.0, 150.0, false); true }),
         s("  opens a tab", tabs(2)),
         s("  loads there", at("three")),
         s("close it", run(Cmd::Close)),
@@ -217,6 +221,14 @@ fn steps(site: String) -> Vec<Step> {
         }),
         s("  shows a menu", |_| CHOICE.with(|c| { let v = c.get(); v.is_none() })),
         s("  reloads", answers("document.querySelector('#t').value", "")),
+        s("page that ignores dark mode", go("plain")),
+        s("  loads", at("plain")),
+        s("  has dark text", answers("getComputedStyle(document.body).color", "rgb(0, 0, 0)")),
+        s("page that supports dark mode", go("dark")),
+        s("  loads", at("dark")),
+        s("  has pale text", answers("getComputedStyle(document.body).color", "rgb(232, 232, 232)")),
+        s("  has a dark background", answers("getComputedStyle(document.documentElement).backgroundColor", "rgb(30, 30, 30)")),
+        s("  colours its icon", answers("document.querySelector('#v').getAttribute('fill')", "rgb(0, 255, 0)")),
         s("dialog", go("ask")),
         s("  loads", at("ask")),
         s("page asks", |b| { now(b).bar.click(100.0, 100.0, false); true }),
@@ -284,7 +296,7 @@ pub fn tick(shell: &Rc<Shell>) -> bool {
     if !ok {
         FAILED.set(FAILED.get() + 1);
         let tab = now(shell);
-        println!("     url={} title={} answer={:?} tabs={}", tab.url(), tab.title(), ANSWER.with(|a| a.borrow().clone()), shell.tabs.borrow().len());
+        println!("     url={} title={} answer={:?} tabs={} active={}", tab.url(), tab.title(), ANSWER.with(|a| a.borrow().clone()), shell.tabs.borrow().len(), now(shell).bar.is_key());
     }
     BEGAN.set(None);
     false

@@ -1579,6 +1579,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "rustls",
  "servo",
+ "servo-embedder-traits",
  "url",
  "winit",
 ]

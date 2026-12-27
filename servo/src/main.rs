@@ -92,6 +92,10 @@ fn light_key() -> &'static NSString {
 
 /// Dark unless the user turned it off.
 pub fn is_light() -> bool {
+    #[cfg(feature = "selftest")]
+    if std::env::var_os("FERRITE_LIGHT").is_some() {
+        return true;
+    }
     NSUserDefaults::standardUserDefaults().boolForKey(light_key())
 }
 

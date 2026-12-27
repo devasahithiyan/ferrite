@@ -517,6 +517,11 @@ impl Bar {
     }
 
     #[cfg(feature = "selftest")]
+    pub fn is_key(&self) -> bool {
+        self.ivars().window.isKeyWindow()
+    }
+
+    #[cfg(feature = "selftest")]
     pub fn sheet(&self) -> Option<Retained<NSWindow>> {
         self.ivars().window.attachedSheet()
     }

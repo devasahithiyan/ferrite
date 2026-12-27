@@ -13,14 +13,16 @@ blocking. The self-test covers most of these on a small local site, then opens
 Wikipedia and Google. File pickers and saved tabs are not in it.
 
 `src/main.rs` turns on Servo features that are off by default, because many sites
-need them. `src/sitefixes.js` moves Google's results out from under its sidebar.
+need them. `src/sitefixes.js` and `src/sitefixes.css` work around Servo problems on
+pages: pale text on white in dark mode, icons that lose their colour, and Google's
+results sitting under its sidebar.
 
 ## What doesn't
 
 - No downloads, private windows, find on page or colour pickers
 - It can't be the default browser, and pages can't use the camera or microphone
 - Some sites look wrong. On Wikipedia some icons are solid squares, and icons are
-  missing on YouTube and too dark on GitHub
+  missing on YouTube
 - **Pages are not sandboxed.** They run inside the app's own process, so a hole in
   Servo could expose your files. WebKit and Chrome isolate pages
 - Security fixes only arrive when you update the `servo` version and rebuild

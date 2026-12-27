@@ -1,0 +1,4 @@
+/* A page that doesn't mention dark mode is a light page. Servo gives it dark
+   mode's pale text and dark fields anyway. The page's own rules win over this,
+   and sitefixes.js handles pages that say so in a meta tag. */
+:root { color-scheme: light }

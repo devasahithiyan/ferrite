@@ -100,6 +100,8 @@ impl Browser {
         };
         let content = Rc::new(UserContentManager::new(&shell.servo.borrow().clone().expect("Servo to be running")));
         content.add_script(Rc::new(UserScript::from(include_str!("sitefixes.js"))));
+        let about = Url::parse("about:blank").expect("a valid address");
+        content.add_stylesheet(Rc::new(embedder_traits::user_contents::UserStyleSheet::new(include_str!("sitefixes.css").into(), about)));
         let view = builder
             .user_content_manager(content)
             .hidpi_scale_factor(Scale::new(tab.window.scale_factor() as f32))
