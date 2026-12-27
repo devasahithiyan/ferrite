@@ -14,11 +14,13 @@ Wikipedia and Google. File pickers and saved tabs are not in it.
 
 `src/main.rs` turns on Servo features that are off by default, because many sites
 need them. `src/sitefixes.js` and `src/sitefixes.css` work around Servo problems on
-pages: pale text on white in dark mode, icons that lose their colour, and Google's
-results sitting under its sidebar.
+pages: pale text on white in dark mode, icons that lose their colour, Google's
+results sitting under its sidebar, and YouTube's results staying hidden.
 
 ## What doesn't
 
+- **No video or audio.** This build has no media support, and Servo lacks the
+  streaming feature (Media Source Extensions) that YouTube uses
 - No downloads, private windows, find on page or colour pickers
 - It can't be the default browser, and pages can't use the camera or microphone
 - Some sites look wrong. On Wikipedia some icons are solid squares, and icons are
@@ -28,7 +30,7 @@ results sitting under its sidebar.
 - Security fixes only arrive when you update the `servo` version and rebuild
 - The app is about 130 MB and used about 490 MB of memory with two tabs open
 
-Not tested yet: signing in, video, and heavy web apps.
+Not tested yet: signing in, and heavy web apps.
 
 ## Code
 

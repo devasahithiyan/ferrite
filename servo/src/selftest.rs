@@ -124,7 +124,9 @@ fn look(url: String, script: String) -> Vec<Step> {
     vec![
         ("open", Box::new(move |shell| { now(shell).load(&url); true })),
         ("load", Box::new(|shell| {
-            BEGAN.get().map_or(false, |b| b.elapsed() > Duration::from_secs(4)) && done(&now(shell))
+            // Some pages never finish.
+            let waited = BEGAN.get().map_or(0, |b| b.elapsed().as_secs());
+            waited > std::env::var("FERRITE_WAIT").ok().and_then(|w| w.parse().ok()).unwrap_or(12) || waited > 4 && done(&now(shell))
         })),
         ("ask", Box::new(move |shell| {
             if let Some(view) = now(shell).view() {
@@ -224,6 +226,7 @@ fn steps(site: String) -> Vec<Step> {
         s("page that ignores dark mode", go("plain")),
         s("  loads", at("plain")),
         s("  has dark text", answers("getComputedStyle(document.body).color", "rgb(0, 0, 0)")),
+        s("  has document.all", answers("String(document.all !== undefined && !document.all)", "true")),
         s("page that supports dark mode", go("dark")),
         s("  loads", at("dark")),
         s("  has pale text", answers("getComputedStyle(document.body).color", "rgb(232, 232, 232)")),

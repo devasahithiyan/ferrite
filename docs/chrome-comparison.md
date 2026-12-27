@@ -26,6 +26,7 @@ written in Rust and still unfinished. So:
 | Platforms | macOS 14 or later | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
 | Updates | rebuild it yourself | app: rebuild, engine: with macOS | automatic |
 | Tabs, bookmarks, history, zoom | yes | yes | yes |
+| Video and audio | no | yes | yes |
 | Find on page | no | yes | yes |
 | Private windows | no | yes | yes |
 | Downloads | no | saves files, no list or pause | full manager |

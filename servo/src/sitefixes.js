@@ -1,5 +1,12 @@
 // Runs in every page before its own scripts. The braces keep names out of its way.
 {
+// Servo has no document.all. YouTube compares blank values with it, and took each
+// one for a match, which hid its search results. Browsers' own document.all counts
+// as false, so old checks for Internet Explorer fail. NaN does too, and equals nothing.
+if (document.all === undefined) {
+  Object.defineProperty(Document.prototype, "all", { value: NaN, configurable: true, writable: true });
+}
+
 // Google's results leave no room for its sidebar in Servo, so move them over.
 // Does nothing if the sidebar is absent or the results already clear it.
 if (/(^|\.)google\.[a-z.]+$/.test(location.hostname) && location.pathname === "/search") {

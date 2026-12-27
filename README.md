@@ -48,7 +48,7 @@ Inspector. Both versions share history and bookmarks.
 - Page zoom and full screen
 - Pop-ups blocked unless you clicked something
 
-Missing for now: downloads, private windows, find on page and colour pickers.
+Missing for now: video and audio, downloads, private windows, find on page and colour pickers.
 See [what doesn't work with Servo](servo/README.md#what-doesnt).
 
 ## Shortcuts

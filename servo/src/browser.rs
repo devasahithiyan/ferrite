@@ -425,6 +425,13 @@ impl WebViewDelegate for Browser {
         }
     }
 
+    #[cfg(feature = "selftest")]
+    fn show_console_message(&self, _: WebView, level: servo::ConsoleLogLevel, message: String) {
+        if std::env::var_os("FERRITE_PROBE").is_some() {
+            println!("page {level:?}: {message}");
+        }
+    }
+
     fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
         match control {
             EmbedderControl::SimpleDialog(dialog) => {
