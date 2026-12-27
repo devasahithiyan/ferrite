@@ -11,7 +11,7 @@ const FILINGS: &str = include_str!("filings.js");
 /// WebKit pauses hidden windows, which would leave a page there blank, so
 /// those skip the entrance.
 const ARRIVE: &str = "if(!document.hidden){document.body.classList.add('arrive');\
-    document.querySelectorAll('h1,h2,p,li,.button').forEach((e,n)=>e.style.setProperty('--n',Math.min(n,14)))}";
+    [...document.querySelectorAll('h1,h2,p,li,.button')].slice(0,40).forEach((e,n)=>{e.classList.add('in');e.style.setProperty('--n',Math.min(n,14))})}";
 const FILTER: &str = include_str!("filter.js");
 
 thread_local! {

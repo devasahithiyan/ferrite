@@ -71,6 +71,14 @@ suggestions are `ui::Floating` panels, so opening one never moves the page.
   goes back to the main thread before touching the window.
 - **Links on the downloads, passwords and settings pages carry a key** that changes at every start, so a
   website can't make one that opens a file or deletes a password.
+- **Restored tabs wait.** Only the front tab loads at the next start. The others
+  keep their address and title in `waiting` until `Browser::wake` first shows
+  them.
+- **The page is asked for before its window exists.** `new_web` starts WebKit,
+  which works in another process while the toolbar is built.
+- **History stays in memory.** `Store` reads its files again only if they changed
+  on disk, which happens when the Servo version is open too. Changed titles are
+  saved together, a few seconds later.
 - **Open tabs are saved a second after they change**, not only when quitting.
 - **WebKit blocks the ads itself**, from rules it compiles at start. Tabs open
   once the rules are ready. Your own visits are never blocked, only what a page

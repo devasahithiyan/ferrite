@@ -1,6 +1,6 @@
 [package]
 name = "ferrite"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
@@ -17,7 +17,8 @@ objc2-web-kit = "0.3"
 
 [profile.release]
 strip = true
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 
 [features]
 # Drives the real window through its controls; see src/selftest.rs.

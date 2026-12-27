@@ -512,10 +512,41 @@ pub struct Choice {
 }
 
 /// The list under the address bar.
+struct Row {
+    view: Retained<NSView>,
+    icon: Retained<NSImageView>,
+    title: Retained<NSTextField>,
+    detail: Retained<NSTextField>,
+    button: Retained<NSButton>,
+}
+
+impl Row {
+    fn new(n: usize, mtm: MainThreadMarker) -> Row {
+        let icon = NSImageView::initWithFrame(NSImageView::alloc(mtm), rect(10.0, 9.0, 20.0, 20.0));
+        icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        let detail = label("", mtm);
+        detail.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        detail.setAlignment(NSTextAlignment::Right);
+        let button = NSButton::initWithFrame(NSButton::alloc(mtm), rect(0.0, 0.0, 10.0, ROW));
+        button.setTransparent(true);
+        button.setRefusesFirstResponder(true);
+        button.setTag(n as isize);
+        // SAFETY: `show` sets a target that implements this action.
+        unsafe { button.setAction(Some(sel!(pickSuggestion:))) };
+        let row = Row { view: NSView::new(mtm), icon, title: label("", mtm), detail, button };
+        for part in [&**row.icon as &NSView, &row.title, &row.detail, &row.button] {
+            row.view.addSubview(part);
+        }
+        row
+    }
+}
+
 pub struct Suggestions {
     pub panel: Floating,
     highlight: Retained<NSBox>,
     rows: Retained<NSView>,
+    /// Made as needed and then reused, because typing refills the list.
+    made: std::cell::RefCell<Vec<Row>>,
     choices: std::cell::RefCell<Vec<Choice>>,
     selected: Cell<usize>,
 }
@@ -530,7 +561,7 @@ impl Suggestions {
         let rows = NSView::new(mtm);
         panel.body.addSubview(&highlight);
         panel.body.addSubview(&rows);
-        Suggestions { panel, highlight, rows, choices: Default::default(), selected: Cell::new(0) }
+        Suggestions { panel, highlight, rows, made: Default::default(), choices: Default::default(), selected: Cell::new(0) }
     }
 
     /// Shows `choices` hanging from `top`, the lower edge of the toolbar.
@@ -538,41 +569,34 @@ impl Suggestions {
         let mtm = self.rows.mtm();
         let height = choices.len() as f64 * ROW + 2.0 * EDGE;
         let opening = !self.panel.is_open();
-        for old in self.rows.subviews() {
-            old.removeFromSuperview();
-        }
         self.rows.setFrame(rect(0.0, 0.0, width, height));
-        for (n, choice) in choices.iter().enumerate() {
-            let row = NSView::initWithFrame(NSView::alloc(mtm), Self::row_frame(n, width, height));
+        let mut made = self.made.borrow_mut();
+        while made.len() < choices.len() {
+            let row = Row::new(made.len(), mtm);
+            self.rows.addSubview(&row.view);
+            made.push(row);
+        }
+        for (n, row) in made.iter().enumerate() {
+            row.view.setHidden(n >= choices.len());
+            let Some(choice) = choices.get(n) else { continue };
             let inner = width - 2.0 * EDGE;
-            let icon = NSImageView::initWithFrame(NSImageView::alloc(mtm), rect(10.0, 9.0, 20.0, 20.0));
-            icon.setImage(symbol(choice.symbol, "").as_deref());
-            icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
             let split = (inner - 52.0) * 0.6;
-            let title = label(&choice.title, mtm);
-            title.setFrame(rect(40.0, 10.0, split, 18.0));
-            let detail = label(&choice.detail, mtm);
-            detail.setTextColor(Some(&NSColor::secondaryLabelColor()));
-            detail.setAlignment(NSTextAlignment::Right);
-            detail.setFrame(rect(40.0 + split, 10.0, inner - 52.0 - split, 18.0));
-            let button = NSButton::initWithFrame(NSButton::alloc(mtm), rect(0.0, 0.0, inner, ROW));
-            button.setTransparent(true);
-            button.setRefusesFirstResponder(true);
-            button.setTag(n as isize);
-            button.setAccessibilityLabel(Some(&NSString::from_str(&format!("{}, {}", choice.title, choice.detail))));
-            // SAFETY: the target implements this action.
-            unsafe {
-                button.setTarget(Some(target));
-                button.setAction(Some(sel!(pickSuggestion:)));
-            }
-            for part in [&**icon as &NSView, &title, &detail, &button] {
-                row.addSubview(part);
-            }
-            self.rows.addSubview(&row);
+            row.view.setFrame(Self::row_frame(n, width, height));
+            row.icon.setImage(symbol(choice.symbol, "").as_deref());
+            row.title.setStringValue(&NSString::from_str(&choice.title));
+            row.title.setFrame(rect(40.0, 10.0, split, 18.0));
+            row.detail.setStringValue(&NSString::from_str(&choice.detail));
+            row.detail.setFrame(rect(40.0 + split, 10.0, inner - 52.0 - split, 18.0));
+            row.button.setFrame(rect(0.0, 0.0, inner, ROW));
+            let spoken = format!("{}, {}", choice.title, choice.detail);
+            row.button.setAccessibilityLabel(Some(&NSString::from_str(&spoken)));
+            // SAFETY: the target implements the button's action.
+            unsafe { row.button.setTarget(Some(target)) };
             if opening {
-                spring(&row, From { y: 14.0, alpha: 0.0, delay: n as f64 * 0.028, ..PLACE });
+                spring(&row.view, From { y: 14.0, alpha: 0.0, delay: n as f64 * 0.028, ..PLACE });
             }
         }
+        drop(made);
         self.choices.replace(choices);
         self.selected.set(0);
         self.highlight.setFrame(Self::row_frame(0, width, height));

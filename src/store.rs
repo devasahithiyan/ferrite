@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fs, io};
+use std::{fs, io, mem};
 
 const MAX_HISTORY: usize = 5000;
+const HISTORY: &str = "history.tsv";
+const BOOKMARKS: &str = "bookmarks.tsv";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -28,6 +30,20 @@ pub struct Store {
     /// Oldest first.
     pub history: Vec<Entry>,
     pub bookmarks: Vec<Entry>,
+    /// The files' times and sizes when last read or written.
+    seen: [Stamp; 2],
+    /// Titles that have changed since history was saved.
+    unsaved: bool,
+    /// Address and title of all history, then all bookmarks, in lower case.
+    /// Empty when out of date.
+    folded: Vec<(String, String)>,
+}
+
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 impl Store {
@@ -39,9 +55,11 @@ impl Store {
         if let Err(e) = fs::create_dir_all(&dir) {
             eprintln!("ferrite: cannot create {}: {e}", dir.display());
         }
-        let history = read(&dir.join("history.tsv"));
-        let bookmarks = read(&dir.join("bookmarks.tsv"));
-        Store { dir, session, history, bookmarks }
+        let (history, bookmarks) = (Vec::new(), Vec::new());
+        let mut store =
+            Store { dir, session, history, bookmarks, seen: [None; 2], unsaved: false, folded: Vec::new() };
+        store.refresh();
+        store
     }
 
     pub fn default_dir() -> PathBuf {
@@ -55,8 +73,35 @@ impl Store {
     /// Picks up what the other version of Ferrite saved, so neither undoes the
     /// other's changes.
     fn refresh(&mut self) {
-        self.history = read(&self.dir.join("history.tsv"));
-        self.bookmarks = read(&self.dir.join("bookmarks.tsv"));
+        for (n, name) in [HISTORY, BOOKMARKS].into_iter().enumerate() {
+            let path = self.dir.join(name);
+            let now = stamp(&path);
+            if now != self.seen[n] {
+                *(if n == 0 { &mut self.history } else { &mut self.bookmarks }) = read(&path);
+                self.seen[n] = now;
+                self.folded.clear();
+            }
+        }
+    }
+
+    fn save_history(&mut self) {
+        self.save(HISTORY, &self.history);
+        self.seen[0] = stamp(&self.dir.join(HISTORY));
+        self.unsaved = false;
+        self.folded.clear();
+    }
+
+    fn save_bookmarks(&mut self) {
+        self.save(BOOKMARKS, &self.bookmarks);
+        self.seen[1] = stamp(&self.dir.join(BOOKMARKS));
+        self.folded.clear();
+    }
+
+    /// Saves titles that `retitle` has changed.
+    pub fn flush(&mut self) {
+        if mem::take(&mut self.unsaved) {
+            self.save_history();
+        }
     }
 
     pub fn visit(&mut self, url: &str, title: &str) {
@@ -68,23 +113,25 @@ impl Store {
         self.history.push(entry(url, title));
         let extra = self.history.len().saturating_sub(MAX_HISTORY);
         self.history.drain(..extra);
-        self.save("history.tsv", &self.history);
+        self.save_history();
     }
 
     /// Page titles can arrive after the visit was recorded, or change later.
+    /// Some pages change theirs every second, so call `flush` to save them.
     pub fn retitle(&mut self, url: &str, title: &str) {
         self.refresh();
         let new = entry(url, title);
         let found = self.history.iter_mut().rev().take(50).find(|e| e.url == new.url);
         if let Some(e) = found.filter(|e| !new.title.is_empty() && e.title != new.title) {
             e.title = new.title;
-            self.save("history.tsv", &self.history);
+            self.unsaved = true;
+            self.folded.clear();
         }
     }
 
     pub fn clear_history(&mut self) {
         self.history.clear();
-        self.save("history.tsv", &self.history);
+        self.save_history();
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -100,7 +147,7 @@ impl Store {
         if added {
             self.bookmarks.push(entry(url, title));
         }
-        self.save("bookmarks.tsv", &self.bookmarks);
+        self.save_bookmarks();
         added
     }
 
@@ -115,7 +162,7 @@ impl Store {
                 self.bookmarks.push(entry(&url, &title));
             }
         }
-        self.save("bookmarks.tsv", &self.bookmarks);
+        self.save_bookmarks();
         self.bookmarks.len() - before
     }
 
@@ -125,19 +172,28 @@ impl Store {
         self.history.iter().rev().filter(|e| seen.insert(&e.url)).take(limit).collect()
     }
 
+    /// Gets ready for `suggest`, so that the first letter typed isn't slow.
+    pub fn prepare(&mut self) {
+        if self.folded.is_empty() {
+            let all = self.history.iter().chain(&self.bookmarks);
+            self.folded = all.map(|e| (bare(&e.url).to_lowercase(), e.title.to_lowercase())).collect();
+        }
+    }
+
     /// Saved pages matching everything typed, best first: how well it matches,
     /// then bookmarks, then how often it was visited, then how recently.
-    pub fn suggest(&self, typed: &str, limit: usize) -> Vec<Suggestion> {
+    pub fn suggest(&mut self, typed: &str, limit: usize) -> Vec<Suggestion> {
+        self.prepare();
         let typed = typed.trim().to_lowercase();
         let words: Vec<&str> = bare(&typed).split_whitespace().collect();
         if words.is_empty() {
             return Vec::new();
         }
-        let mut found: HashMap<&str, (Suggestion, (u8, bool, usize, usize))> = HashMap::new();
+        // For each address: how well it ranks, and where its latest title is.
+        let mut found: HashMap<&str, ((u8, bool, usize, usize), Option<&Entry>)> = HashMap::new();
         let saved = self.bookmarks.iter().map(|e| (e, true));
-        for (at, (e, bookmark)) in self.history.iter().map(|e| (e, false)).chain(saved).enumerate() {
-            let url = e.url.to_lowercase();
-            let (address, title) = (bare(&url), e.title.to_lowercase());
+        let all = self.history.iter().map(|e| (e, false)).chain(saved).zip(&self.folded);
+        for (at, ((e, bookmark), (address, title))) in all.enumerate() {
             if !words.iter().all(|w| address.contains(w) || title.contains(w)) {
                 continue;
             }
@@ -146,27 +202,29 @@ impl Store {
             } else {
                 u8::from(title.split_whitespace().any(|t| t.starts_with(words[0])))
             };
-            let (item, rank) = found.entry(&e.url).or_insert_with(|| {
-                (Suggestion { url: e.url.clone(), title: String::new(), bookmark }, (0, false, 0, 0))
-            });
+            let (rank, titled) = found.entry(&e.url).or_default();
             if !e.title.is_empty() {
-                item.title = e.title.clone();
+                *titled = Some(e);
             }
-            item.bookmark |= bookmark;
-            *rank = (rank.0.max(quality), item.bookmark, rank.2 + 1, at);
+            *rank = (rank.0.max(quality), rank.1 | bookmark, rank.2 + 1, at);
         }
-        let mut found: Vec<_> = found.into_values().collect();
-        found.sort_by(|a, b| b.1.cmp(&a.1));
-        found.into_iter().take(limit).map(|(s, _)| s).collect()
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_unstable_by(|a, b| b.1 .0.cmp(&a.1 .0));
+        let suggestion = |(url, (rank, titled)): (&str, ((u8, bool, usize, usize), Option<&Entry>))| Suggestion {
+            url: url.into(),
+            title: titled.map(|e| e.title.clone()).unwrap_or_default(),
+            bookmark: rank.1,
+        };
+        found.into_iter().take(limit).map(suggestion).collect()
     }
 
-    pub fn save_session(&self, urls: &[String]) {
-        let entries: Vec<Entry> = urls.iter().map(|u| entry(u, "")).collect();
-        self.save(self.session, &entries);
+    /// The tab in front is the one with the latest time.
+    pub fn save_session(&self, tabs: &[Entry]) {
+        self.save(self.session, tabs);
     }
 
-    pub fn session(&self) -> Vec<String> {
-        read(&self.dir.join(self.session)).into_iter().map(|e| e.url).collect()
+    pub fn session(&self) -> Vec<Entry> {
+        read(&self.dir.join(self.session))
     }
 
     fn save(&self, name: &str, entries: &[Entry]) {
@@ -182,7 +240,7 @@ pub fn bare(url: &str) -> &str {
     rest.strip_prefix("www.").unwrap_or(rest)
 }
 
-fn entry(url: &str, title: &str) -> Entry {
+pub fn entry(url: &str, title: &str) -> Entry {
     let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ").trim().to_string();
     let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     Entry { time, url: clean(url), title: clean(title) }
@@ -232,13 +290,15 @@ mod tests {
         s.retitle("https://b.com/", "");
         s.retitle("https://never-visited.com/", "X");
         assert!(s.toggle_bookmark("https://a.com/", "A"));
-        s.save_session(&["https://a.com/".into(), "ferrite://home".into()]);
+        s.save_session(&[entry("https://a.com/", "A"), entry("ferrite://home", "")]);
 
+        s.flush();
         let mut s = Store::open(dir.clone());
         assert_eq!(s.history.len(), 2);
         assert_eq!(s.history[0].title, "A tab line");
         assert_eq!(s.recent(1)[0].title, "B again");
-        assert_eq!(s.session(), ["https://a.com/", "ferrite://home"]);
+        let urls: Vec<String> = s.session().into_iter().map(|e| e.url).collect();
+        assert_eq!(urls, ["https://a.com/", "ferrite://home"]);
         assert!(s.is_bookmarked("https://a.com/"));
         assert!(!s.toggle_bookmark("https://a.com/", "A"));
         s.clear_history();
@@ -256,7 +316,7 @@ mod tests {
         b.toggle_bookmark("https://b.com/", "B");
         a.visit("https://a.com/", "A");
         b.visit("https://b.com/", "B");
-        a.save_session(&["https://a.com/".into()]);
+        a.save_session(&[entry("https://a.com/", "")]);
         let s = Store::open(dir.clone());
         assert_eq!((s.history.len(), s.bookmarks.len()), (2, 2));
         assert!(b.session().is_empty());
@@ -276,6 +336,21 @@ mod tests {
     }
 
     #[test]
+    fn titles_are_saved_together() {
+        let dir = temp("titles");
+        let mut s = Store::open(dir.clone());
+        s.visit("https://a.com/", "Old");
+        s.retitle("https://a.com/", "New");
+        assert_eq!(s.suggest("new", 5).len(), 1);
+        assert_eq!(Store::open(dir.clone()).history[0].title, "Old");
+        s.flush();
+        assert_eq!(Store::open(dir.clone()).history[0].title, "New");
+        s.clear_history();
+        assert!(s.suggest("new", 5).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn suggestions_are_ranked_and_unique() {
         let dir = temp("suggest");
         let mut s = Store::open(dir.clone());
@@ -284,15 +359,15 @@ mod tests {
         s.visit("https://other.example/", "Nothing");
         s.visit("https://www.rust-lang.org/", "Rust");
         s.toggle_bookmark("https://blog.example/", "Rust blog");
-        let urls = |q: &str| s.suggest(q, 9).into_iter().map(|x| x.url).collect::<Vec<_>>();
+        let urls = |s: &mut Store, q: &str| s.suggest(q, 9).into_iter().map(|x| x.url).collect::<Vec<_>>();
         assert_eq!(
-            urls("Rust"),
+            urls(&mut s, "Rust"),
             ["https://www.rust-lang.org/", "https://blog.example/", "https://news.example/rust"]
         );
-        assert_eq!(urls("rust daily"), ["https://news.example/rust"]);
-        assert_eq!(urls("https://www.rust-l"), ["https://www.rust-lang.org/"]);
+        assert_eq!(urls(&mut s, "rust daily"), ["https://news.example/rust"]);
+        assert_eq!(urls(&mut s, "https://www.rust-l"), ["https://www.rust-lang.org/"]);
         assert!(s.suggest("blog", 1)[0].bookmark);
-        assert!(urls("  ").is_empty() && urls("zebra").is_empty());
+        assert!(urls(&mut s, "  ").is_empty() && urls(&mut s, "zebra").is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 }

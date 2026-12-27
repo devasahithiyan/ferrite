@@ -175,8 +175,10 @@ impl Shell {
     }
 
     pub fn save_session(&self) {
-        let urls: Vec<String> = self.tabs.borrow().iter().map(|t| t.url()).filter(|u| !u.is_empty()).collect();
-        with_store(|s| s.save_session(&urls));
+        let tabs = self.tabs.borrow();
+        let open: Vec<_> = tabs.iter().map(|t| t.url()).filter(|u| !u.is_empty()).map(|u| store::entry(&u, "")).collect();
+        drop(tabs);
+        with_store(|s| s.save_session(&open));
     }
 
     fn close(&self, id: WindowId, event_loop: &ActiveEventLoop) {
@@ -276,7 +278,7 @@ impl App {
         });
 
         // The last session, then anything named on the command line.
-        let mut urls = with_store(|s| s.session());
+        let mut urls: Vec<String> = with_store(|s| s.session()).into_iter().map(|e| e.url).collect();
         urls.extend(std::env::args().skip(1).filter_map(|a| address::resolve(&a)));
         if urls.is_empty() {
             urls.push(HOME.into());

@@ -234,6 +234,17 @@ impl Panel {
         self.offer.replace(Some(Offer::Save(login)));
     }
 
+    /// If someone was signing in, finds out whether that worked. The wait is for
+    /// pages that draw their sign-in form late.
+    pub fn page_loaded(&self, web: &WKWebView) {
+        if self.pending.borrow().is_some() {
+            let look = ns_string!("await new Promise(done => setTimeout(done, 1500)); window.lookForForm?.()");
+            unsafe {
+                web.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(look, None, None, &world(web.mtm()), None);
+            }
+        }
+    }
+
     fn offer_to_fill(&self, site: String, frame: Retained<WKFrameInfo>) {
         if self.dismissed.get() || matches!(*self.offer.borrow(), Some(Offer::Save(_))) {
             return;

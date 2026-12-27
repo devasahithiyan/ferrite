@@ -54,6 +54,8 @@ pub struct Ivars {
     crashed: Cell<Option<Instant>>,
     needs_reload: Cell<bool>,
     last_url: RefCell<String>,
+    /// A page from the last session that hasn't been looked at yet.
+    waiting: RefCell<Option<store::Entry>>,
 }
 
 define_class!(
@@ -89,7 +91,11 @@ define_class!(
         #[unsafe(method(addressFocused))]
         fn address_focused(&self) {
             let i = self.ivars();
-            i.capsule.set_focused(i.capsule.field.currentEditor().is_some());
+            let typing = i.capsule.field.currentEditor().is_some();
+            i.capsule.set_focused(typing);
+            if typing {
+                app::with_store(|s| s.prepare());
+            }
         }
 
         #[unsafe(method(focusAddress:))]
@@ -222,6 +228,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(wakeIfSeen))]
+        fn wake_if_seen(&self) {
+            self.wake();
+        }
+
         #[unsafe(method(tellPDFSaved:))]
         fn tell_pdf_saved(&self, ok: &NSNumber) {
             self.say(if ok.boolValue() { "PDF saved." } else { "The PDF couldn't be saved." });
@@ -276,8 +287,15 @@ define_class!(
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe(&self, key: Option<&NSString>, _o: Option<&AnyObject>, _c: Option<&AnyObject>, _x: *mut c_void) {
             let i = self.ivars();
-            if key.map_or(false, |k| k.to_string() == "title") && !i.private && !i.showing_error.get() {
-                app::with_store(|s| s.retitle(&self.url(), &self.title()));
+            // Progress and colours change many times while a page loads.
+            match key.map(|k| k.to_string()).as_deref() {
+                Some("estimatedProgress") => return self.sync_progress(),
+                Some("themeColor" | "underPageBackgroundColor") => return self.update_tint(),
+                Some("title") if !i.private && !i.showing_error.get() => {
+                    app::with_store(|s| s.retitle(&self.url(), &self.title()));
+                    app::save_history_soon();
+                }
+                _ => {}
             }
             self.sync();
         }
@@ -292,11 +310,13 @@ define_class!(
                 let scale = if i.fresh.take() { 0.95 } else { 0.985 };
                 ui::spring(&i.card, From { y: -(1.0 - scale) * 200.0, scale, alpha: 0.4, ..PLACE });
             }
+            self.wake_soon();
             self.sync();
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn seen(&self, _: &NSNotification) {
+            self.wake_soon();
             self.recover();
         }
 
@@ -459,6 +479,7 @@ define_class!(
             if !self.ivars().showing_error.take() && !self.ivars().private && is_web(&url) {
                 app::with_store(|s| s.visit(&url, &self.title()));
             }
+            self.ivars().passwords.page_loaded(&self.ivars().web);
             self.sync();
         }
 
@@ -521,7 +542,7 @@ define_class!(
             _action: &WKNavigationAction,
             _features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            let tab = Browser::create(config, self.ivars().private, Some(self), true);
+            let tab = Browser::create(new_web(config, None, self.mtm()).0, self.ivars().private, Some(self), true);
             Some(tab.ivars().web.clone())
         }
 
@@ -593,21 +614,56 @@ impl Browser {
             Some(b) => unsafe { b.ivars().web.configuration() },
             None => new_configuration(private, mtm),
         };
-        let tab = Browser::create(&config, private, beside, front);
-        tab.load(url);
+        let (web, started) = new_web(&config, Some(url), mtm);
+        let tab = Browser::create(web, private, beside, front);
+        if !started {
+            tab.load(url);
+        }
         if front && url == HOME {
             tab.select_address();
         }
     }
 
+    /// Makes a tab for a page from the last session. It loads when first seen.
+    /// `web` already has the page if that has been asked for.
+    pub fn open_later(page: store::Entry, web: (Retained<WKWebView>, bool), beside: Option<&Browser>) -> Retained<Browser> {
+        let (web, started) = web;
+        let tab = Browser::create(web, false, beside, false);
+        if !started {
+            tab.ivars().waiting.replace(Some(page));
+        }
+        tab.sync();
+        tab
+    }
+
+    /// macOS can report a tab as visible just before it counts as selected, so
+    /// this looks again once that has settled.
+    fn wake_soon(&self) {
+        self.wake();
+        if self.ivars().waiting.borrow().is_some() {
+            unsafe { self.performSelector_withObject_afterDelay(sel!(wakeIfSeen), None, 0.1) };
+        }
+    }
+
+    /// Loads the page of a tab that was waiting to be seen.
+    pub fn wake(&self) {
+        let i = self.ivars();
+        if is_selected(&i.window) && !app::is_restoring() {
+            let page = i.waiting.borrow().clone();
+            if let Some(page) = page {
+                self.load(&page.url);
+            }
+        }
+    }
+
     fn create(
-        config: &WKWebViewConfiguration,
+        web: Retained<WKWebView>,
         private: bool,
         beside: Option<&Browser>,
         front: bool,
     ) -> Retained<Browser> {
         let mtm = MainThreadMarker::new().expect("UI runs on the main thread");
-        let this = Browser::alloc(mtm).set_ivars(build_views(config, private, mtm));
+        let this = Browser::alloc(mtm).set_ivars(build_views(web, private, mtm));
         // SAFETY: NSObject's init has this signature.
         let this: Retained<Browser> = unsafe { msg_send![super(this), init] };
         this.connect();
@@ -682,6 +738,7 @@ impl Browser {
 
     pub fn load(&self, url: &str) {
         let web = &self.ivars().web;
+        self.ivars().waiting.take();
         let Some(target) = ns_url(url) else {
             return self.say("That address isn't valid.");
         };
@@ -752,17 +809,11 @@ impl Browser {
         if i.capsule.field.currentEditor().is_none() {
             i.capsule.set_url(if url == HOME || url == "about:blank" { "" } else { &url });
         }
-        let (loading, progress) = unsafe {
+        unsafe {
             i.back.setEnabled(i.web.canGoBack());
             i.forward.setEnabled(i.web.canGoForward());
-            (i.web.isLoading(), i.web.estimatedProgress())
-        };
-        if loading {
-            i.capsule.reload.show("xmark", "Stop");
-        } else {
-            i.capsule.reload.show("arrow.clockwise", "Reload");
         }
-        i.capsule.set_progress(loading, progress);
+        self.sync_progress();
         self.update_tint();
 
         let star = &i.capsule.star;
@@ -785,6 +836,17 @@ impl Browser {
         };
         i.capsule.security.show(symbol, hint);
         i.capsule.security.view.setToolTip(Some(&NSString::from_str(hint)));
+    }
+
+    fn sync_progress(&self) {
+        let i = self.ivars();
+        let (loading, progress) = unsafe { (i.web.isLoading(), i.web.estimatedProgress()) };
+        if loading {
+            i.capsule.reload.show("xmark", "Stop");
+        } else {
+            i.capsule.reload.show("arrow.clockwise", "Reload");
+        }
+        i.capsule.set_progress(loading, progress);
     }
 
     /// Gives the window a little of the page's own colour.
@@ -959,6 +1021,9 @@ impl Browser {
     }
 
     pub fn reload(&self) {
+        if self.ivars().waiting.borrow().is_some() {
+            return;
+        }
         unsafe { self.ivars().web.reload() };
     }
 
@@ -970,7 +1035,7 @@ impl Browser {
         unsafe { self.ivars().web.configuration().userContentController() }
     }
 
-    fn select_address(&self) {
+    pub fn select_address(&self) {
         unsafe {
             self.ivars().capsule.field.selectText(None);
             // Selecting this way does not go through becomeFirstResponder.
@@ -994,6 +1059,9 @@ impl Browser {
     }
 
     pub fn url(&self) -> String {
+        if let Some(page) = &*self.ivars().waiting.borrow() {
+            return page.url.clone();
+        }
         let last = &self.ivars().last_url;
         // WebKit forgets the address when a page crashes. The tab shouldn't.
         if let Some(url) = unsafe { self.ivars().web.URL() }.and_then(|u| u.absoluteString()) {
@@ -1002,7 +1070,10 @@ impl Browser {
         last.borrow().clone()
     }
 
-    fn title(&self) -> String {
+    pub fn title(&self) -> String {
+        if let Some(page) = &*self.ivars().waiting.borrow() {
+            return page.title.clone();
+        }
         unsafe { self.ivars().web.title() }.map(|s| s.to_string()).unwrap_or_default()
     }
 
@@ -1015,7 +1086,7 @@ impl Browser {
     }
 }
 
-fn new_configuration(private: bool, mtm: MainThreadMarker) -> Retained<WKWebViewConfiguration> {
+pub fn new_configuration(private: bool, mtm: MainThreadMarker) -> Retained<WKWebViewConfiguration> {
     unsafe {
         let config = WKWebViewConfiguration::new(mtm);
         if private {
@@ -1035,7 +1106,27 @@ fn new_configuration(private: bool, mtm: MainThreadMarker) -> Retained<WKWebView
     }
 }
 
-fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMarker) -> Ivars {
+/// Makes a web view and, for a page on the web, asks for the page at once, so that
+/// WebKit starts up while the window is being built. Says whether it did.
+///
+/// The answers can't arrive before the delegates are set, since they come through
+/// the run loop.
+pub fn new_web(config: &WKWebViewConfiguration, url: Option<&str>, mtm: MainThreadMarker) -> (Retained<WKWebView>, bool) {
+    let frame = rect(0.0, 0.0, 1180.0, 800.0);
+    unsafe {
+        let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, config);
+        web.setAllowsBackForwardNavigationGestures(true);
+        web.setAllowsMagnification(true);
+        web.setInspectable(true);
+        let target = url.filter(|u| is_web(u)).and_then(ns_url);
+        if let Some(target) = &target {
+            web.loadRequest(&NSURLRequest::requestWithURL(target));
+        }
+        (web, target.is_some())
+    }
+}
+
+fn build_views(web: Retained<WKWebView>, private: bool, mtm: MainThreadMarker) -> Ivars {
     let frame = rect(0.0, 0.0, 1180.0, 800.0);
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
@@ -1056,14 +1147,6 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
     window.setMinSize(NSSize::new(480.0, 320.0));
     window.setTabbingMode(NSWindowTabbingMode::Preferred);
     window.setTabbingIdentifier(&NSString::from_str(if private { "private" } else { "normal" }));
-
-    let web = unsafe {
-        let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, config);
-        web.setAllowsBackForwardNavigationGestures(true);
-        web.setAllowsMagnification(true);
-        web.setInspectable(true);
-        web
-    };
 
     let root = NSView::initWithFrame(NSView::alloc(mtm), frame);
     let card = ui::page_card(&web, rect(8.0, 8.0, frame.size.width - 16.0, frame.size.height - 10.0), mtm);
@@ -1138,6 +1221,7 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
         crashed: Cell::new(None),
         needs_reload: Cell::new(false),
         last_url: RefCell::new(String::new()),
+        waiting: RefCell::new(None),
     }
 }
 
@@ -1152,6 +1236,11 @@ fn toolbar_ids(private: bool) -> Retained<NSArray<NSString>> {
 
 fn ns_url(text: &str) -> Option<Retained<NSURL>> {
     NSURL::URLWithString(&NSString::from_str(text))
+}
+
+/// Whether this is the tab its window is showing.
+pub fn is_selected(window: &NSWindow) -> bool {
+    window.tabGroup().and_then(|g| g.selectedWindow()).map_or(true, |w| ptr::eq(&*w, window))
 }
 
 fn is_web(url: &str) -> bool {

@@ -10,8 +10,8 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use objc2_web_kit::WKWebsiteDataStore;
 
-use crate::browser::{Browser, HOME};
-use crate::store::Store;
+use crate::browser::{self, Browser, HOME};
+use crate::store::{self, Entry, Store};
 use crate::{blocker, downloads, passwords, settings, updates};
 
 // All UI code runs on the main thread, so its state can live there.
@@ -20,7 +20,9 @@ thread_local! {
     static TABS: RefCell<Vec<Retained<Browser>>> = const { RefCell::new(Vec::new()) };
     static FRONT: Cell<*const NSWindow> = const { Cell::new(std::ptr::null()) };
     static CLOSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static SAVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static RESTORING: Cell<bool> = const { Cell::new(false) };
+    static HISTORY_DUE: Cell<bool> = const { Cell::new(false) };
+    static SAVED: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     /// Whether the open tabs are about to be saved. Starts true, so that nothing
     /// is saved until the last session has been opened again.
     static SAVING: Cell<bool> = const { Cell::new(true) };
@@ -77,10 +79,60 @@ fn save_tabs_later() {
 }
 
 fn save_tabs() {
-    let urls: Vec<String> =
-        tabs().iter().filter(|b| !b.is_private()).map(|b| b.url()).filter(|u| !u.is_empty()).collect();
-    if SAVED.with(|s| s.replace(urls.clone())) != urls {
-        with_store(|s| s.save_session(&urls));
+    let front = MainThreadMarker::new().and_then(current);
+    let page = |b: &Retained<Browser>| {
+        let is_front = front.as_ref().map_or(false, |f| std::ptr::eq(&**f, &**b));
+        Entry { time: u64::from(is_front), ..store::entry(&b.url(), &b.title()) }
+    };
+    let open: Vec<Entry> = tabs().iter().filter(|b| !b.is_private()).map(page).filter(|e| !e.url.is_empty()).collect();
+    let same = |old: &Vec<Entry>| {
+        // A title that keeps changing isn't worth a save, but the first one is.
+        let kept = |a: &Entry, b: &Entry| a.url == b.url && a.time == b.time && (!a.title.is_empty() || b.title.is_empty());
+        old.len() == open.len() && old.iter().zip(&open).all(|(a, b)| kept(a, b))
+    };
+    if !SAVED.with(|s| same(&s.borrow())) {
+        with_store(|s| s.save_session(&open));
+        SAVED.with(|s| s.replace(open));
+    }
+}
+
+/// Saves changed titles together, a few seconds later.
+pub fn save_history_soon() {
+    if !HISTORY_DUE.with(|d| d.replace(true)) {
+        let save = RcBlock::new(|_: std::ptr::NonNull<NSTimer>| {
+            HISTORY_DUE.with(|d| d.set(false));
+            with_store(|s| s.flush());
+        });
+        // SAFETY: the block is only called on this thread.
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(5.0, false, &save) };
+    }
+}
+
+/// While tabs are being put back, none of them should start loading.
+pub fn is_restoring() -> bool {
+    RESTORING.with(|r| r.get())
+}
+
+/// Puts back the tabs of the last session. Only the one in front loads now.
+pub fn restore(pages: Vec<Entry>) {
+    RESTORING.with(|r| r.set(true));
+    let front = pages.iter().enumerate().max_by_key(|(n, p)| (p.time, *n)).map_or(0, |(n, _)| n);
+    let mtm = MainThreadMarker::new().expect("UI runs on the main thread");
+    let config = browser::new_configuration(false, mtm);
+    let mut first = pages.get(front).map(|p| browser::new_web(&config, Some(&p.url), mtm));
+    let mut opened: Vec<Retained<Browser>> = Vec::new();
+    for (n, page) in pages.into_iter().enumerate() {
+        let web = (if n == front { first.take() } else { None }).unwrap_or_else(|| browser::new_web(&config, None, mtm));
+        let tab = Browser::open_later(page, web, opened.last().map(|b| &**b));
+        opened.push(tab);
+    }
+    RESTORING.with(|r| r.set(false));
+    if let Some(tab) = opened.get(front) {
+        tab.window().makeKeyAndOrderFront(None);
+        tab.wake();
+        if tab.url() == HOME {
+            tab.select_address();
+        }
     }
 }
 
@@ -89,9 +141,9 @@ fn open_first_tabs(mtm: MainThreadMarker) {
     let mut urls: Vec<String> = std::env::args().skip(1).filter_map(|a| crate::address::resolve(&a)).collect();
     // A link opened from another app may already have made a window.
     if urls.is_empty() && tabs().is_empty() {
-        urls = with_store(|s| s.session());
-        if urls.is_empty() {
-            urls.push(settings::home());
+        match with_store(|s| s.session()) {
+            pages if pages.is_empty() => urls.push(settings::home()),
+            pages => restore(pages),
         }
     }
     for url in urls {
@@ -121,8 +173,8 @@ pub fn say(message: &str) {
 pub fn current(mtm: MainThreadMarker) -> Option<Retained<Browser>> {
     let app = NSApplication::sharedApplication(mtm);
     let tabs = tabs();
-    // Front to back. Tabs that aren't selected don't count as visible.
-    let showing = app.orderedWindows().to_vec().into_iter().filter(|w| w.isVisible());
+    // Front to back. macOS can call a tab visible when another one is selected.
+    let showing = app.orderedWindows().to_vec().into_iter().filter(|w| w.isVisible() && browser::is_selected(w));
     let mut windows = app.keyWindow().into_iter().chain(app.mainWindow()).chain(showing);
     windows.find_map(|w| tabs.iter().find(|b| std::ptr::eq(b.window(), &*w)).cloned())
 }
@@ -169,7 +221,10 @@ define_class!(
             if let Some(tab) = tabs().iter().rev().find(|b| !b.is_private()) {
                 tab.window().saveFrameUsingName(ns_string!("main"));
             }
+            // With the titles they have now.
+            SAVED.with(|s| s.borrow_mut().clear());
             save_tabs();
+            with_store(|s| s.flush());
         }
 
         #[unsafe(method(applicationShouldTerminate:))]

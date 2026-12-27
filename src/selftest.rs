@@ -64,6 +64,7 @@ fn serve(listener: TcpListener) {
                 "/parts" => ("", PARTS),
                 "/framed" => ("", "<title>Framed</title><iframe src=/login></iframe>"),
                 "/welcome" => ("", "<title>Welcome</title><h1>You're signed in</h1>"),
+                "/later" => ("", "<title>Later</title><h1>Opened later</h1>"),
                 "/secret" => ("", "<title>Secret</title><h1>Private visit</h1>"),
                 "/embed" => ("", EMBED),
                 "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "hello"),
@@ -127,7 +128,7 @@ fn at_page(name: &str) -> bool {
 }
 
 fn sign_in(user: &str, password: &str, to: &str) -> bool {
-    js(&format!("u.value = {user:?}; p.value = {password:?}; document.forms[0].action = '{to}'; go.click()"))
+    js(&format!("u.value = {user:?}; p.value = {password:?}; for (const e of [u, p]) e.dispatchEvent(new Event('input', {{bubbles: true}})); document.forms[0].action = '{to}'; go.click()"))
 }
 
 /// Page one's address as someone would type it.
@@ -289,9 +290,27 @@ fn steps(site: String) -> Vec<Step> {
         s("  stops trying", || status("keeps crashing")),
         s("reload", || menu(sel!(pageReload:))),
         s("  works", || now().title() == "Reloaded"),
-        s("  open tabs are already saved", || app::with_store(|s| s.session()).last().map_or(false, |u| u.ends_with("/crash"))),
+        s("  open tabs are already saved", || app::with_store(|s| s.session()).iter().max_by_key(|p| p.time).map_or(false, |p| p.url.ends_with("/crash"))),
         s("back to page one", go("one")),
         s("  arrives", is_at("one")),
+        s("put back three tabs", || {
+            let page = |name: &str, time| crate::store::Entry { time, url: format!("http://{}", site_text().replace("one", name)), title: format!("Saved {name}") };
+            app::restore(vec![page("print", 0), page("two", 1), page("later", 0)]);
+            true
+        }),
+        s("  the right one is selected", || {
+            let shown: Vec<bool> = app::tabs().iter().rev().take(3).map(|t| crate::browser::is_selected(t.window())).collect();
+            let tabs = app::tabs();
+            shown == [false, true, false] && tabs[tabs.len() - 2].title() == "Page two"
+        }),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("  the others wait, with their titles", || { let t = now(); t.title() == "Saved later" && t.url().ends_with("/later") && t.ivars().waiting.borrow().is_some() && unsafe { t.ivars().web.URL() }.is_none() }),
+        s("  and would be saved again", || app::with_store(|s| s.session()).iter().filter(|p| p.title.starts_with("Saved") || p.title == "Page two").count() == 3),
+        s("look at the last one", || { now().window().makeKeyAndOrderFront(None); now().window().orderFrontRegardless(); true }),
+        s("  loads now", || now().title() == "Later" && now().ivars().waiting.borrow().is_none()),
+        s("close those tabs", || { let n = app::tabs().len(); app::tabs().iter().skip(n - 3).for_each(|t| t.window().performClose(None)); true }),
+        s("  gone", || !now().title().contains("Later") && !now().url().ends_with("/two")),
         s("page to print", go("print")),
         s("  arrives", is_at("print")),
         s("save as PDF", || { now().save_pdf(&downloads_dir().join("ticket.pdf")); true }),
@@ -403,7 +422,7 @@ fn steps(site: String) -> Vec<Step> {
         s("  is changed", { let host = host.clone(); move || keychain::password(&host, "deva").as_deref() == Some("new one") && keychain::accounts().len() == 1 }),
         s("sign-in page", go("login")),
         s("  arrives", is_at("login")),
-        s("sign in without leaving the page", || js("document.forms[0].onsubmit = e => { e.preventDefault(); setTimeout(() => e.target.remove(), 300) }; u.value = 'sam'; p.value = 'x'; go.click()")),
+        s("sign in without leaving the page", || js("document.forms[0].onsubmit = e => { e.preventDefault(); setTimeout(() => e.target.remove(), 300) }; u.value = 'sam'; p.value = 'x'; p.dispatchEvent(new Event('input', {bubbles: true})); go.click()")),
         s("  offers to save", || asks("Save the password for sam")),
         s("never for this site", || menu(sel!(neverPassword:))),
         s("sign-in page", go("login")),

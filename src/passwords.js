@@ -28,13 +28,17 @@
   };
 
   // Some sites ask for the name first, and the password on the next screen.
-  let lastUser = "", watching = 0;
+  // Nothing below searches the page until a password has been typed.
+  let lastUser = "", watching = 0, typed = false;
   addEventListener("input", event => {
     const e = origin(event);
-    if (e instanceof HTMLInputElement && texty(e) && named(e)) lastUser = e.value;
+    if (!(e instanceof HTMLInputElement)) return;
+    if (secret(e)) typed = true;
+    else if (texty(e) && named(e)) lastUser = e.value;
   }, true);
 
   const submitted = root => {
+    if (!typed) return;
     const filled = secrets(root).filter(e => e.value);
     if (!filled.length) return;
     // With more than one, the last is the new password.
@@ -57,7 +61,7 @@
   }, true);
 
   // A page without a password field means the last sign-in worked.
-  if (window === top) addEventListener("load", () => setTimeout(() => secrets().length || send("gone"), 1500));
+  globalThis.lookForForm = () => { if (!secrets().length) send("gone"); };
 
   let field;
   addEventListener("focusin", event => {

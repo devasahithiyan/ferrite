@@ -347,7 +347,10 @@ impl WebViewDelegate for Browser {
 
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         let url = self.url();
-        with_store(|s| s.retitle(&url, &title.unwrap_or_default()));
+        with_store(|s| {
+            s.retitle(&url, &title.unwrap_or_default());
+            s.flush();
+        });
         self.sync();
     }
 
