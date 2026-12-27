@@ -1,0 +1,74 @@
+# Ferrite
+
+A small web browser for macOS, written in Rust. WebKit, the engine built into
+macOS, draws the pages. The window, tabs, address bar, history, bookmarks and
+downloads are Rust.
+
+![Ferrite showing a Wikipedia article](docs/screenshot.png)
+
+See [how it compares with Chrome](docs/chrome-comparison.md) and
+[how the code works](docs/architecture.md).
+
+## Build and run
+
+You need macOS 14 or later, Xcode or its command line tools, and Rust 1.73 or
+later.
+
+```sh
+./bundle.sh          # builds Ferrite.app
+open Ferrite.app
+```
+
+To install it, drag `Ferrite.app` into Applications. It is signed for local use
+only, so a copy sent to another Mac will be blocked by Gatekeeper. Build it on
+that Mac instead.
+
+`cargo run -- example.com` runs it without packaging.
+
+## Features
+
+- Tabs, including reopening closed tabs and restoring tabs at the next start
+- One bar for addresses and searches (DuckDuckGo)
+- Bookmarks and history, with built-in pages for both
+- Private windows, with separate cookies and no history
+- Downloads, saved to your Downloads folder without overwriting files
+- Find on page, page zoom, full screen, swipe to go back
+- Pop-ups blocked unless you clicked something
+- WebKit's Web Inspector, from the right-click menu
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| ⌘T, ⌘W, ⇧⌘T | New tab, close tab, reopen closed tab |
+| ⌘N, ⇧⌘N | New window, new private window |
+| ⌘L | Go to the address bar |
+| ⌘1 to ⌘8, ⌘9 | Go to that tab, go to the last tab |
+| ⌘[, ⌘] | Back, forward |
+| ⌘R | Reload |
+| ⌘F, ⌘G, ⇧⌘G | Find, next match, previous match |
+| ⌘+, ⌘-, ⌘0 | Zoom in, zoom out, actual size |
+| ⌘D, ⇧⌘B | Bookmark this page, show bookmarks |
+| ⌘Y, ⇧⌘H | Show history, home page |
+| ⌘-click | Open a link in a background tab |
+
+## Your data
+
+History, bookmarks and open tabs are plain text files in
+`~/Library/Application Support/Ferrite`. They are not encrypted and never leave
+your Mac. WebKit stores cookies and caches separately. **Ferrite > Clear
+Browsing Data** deletes history, cookies and caches, and keeps bookmarks.
+
+Set `FERRITE_DATA_DIR` to keep the text files somewhere else.
+
+To use another search engine, change `SEARCH` in `src/address.rs` and rebuild.
+
+## Tests
+
+```sh
+cargo test                                                   # logic
+FERRITE_DATA_DIR=/tmp/ferrite cargo run --features selftest  # the real window
+```
+
+The second one opens the browser, uses it for about half a minute, prints a
+result for each step and quits. Its last step needs an internet connection.

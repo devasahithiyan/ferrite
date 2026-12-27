@@ -1,0 +1,44 @@
+# How Ferrite works
+
+Ferrite calls Apple's AppKit and WebKit directly through the `objc2` crates.
+There is no JavaScript interface layer and no cross-platform toolkit.
+
+| File | Contents |
+| --- | --- |
+| `src/app.rs` | Menus, shared state, starting and quitting |
+| `src/browser.rs` | One tab: toolbar, page, dialogs, downloads |
+| `src/address.rs` | Decides whether typed text is an address or a search |
+| `src/store.rs` | History, bookmarks and the saved session |
+| `src/pages.rs` | HTML for the home, history, bookmarks and error pages |
+| `src/scheme.rs` | Serves those pages to WebKit as `ferrite://` addresses |
+| `src/selftest.rs` | Test that drives the real window, left out of normal builds |
+
+## Tabs
+
+Each tab is a complete window with its own toolbar and web view. macOS groups
+the windows and draws the tab bar. A `Browser` object owns the window and is the
+delegate for everything in it. `app.rs` keeps the list of open tabs, and a tab
+removes itself from the list when its window closes.
+
+## Loading a page
+
+1. `address::resolve` turns the typed text into a URL.
+2. WebKit asks `Browser::policy` about each navigation. It allows the load,
+   turns it into a download, opens a background tab for a ⌘-click, or hands
+   links such as `mailto:` to macOS.
+3. WebKit reports changes to the title, address and progress, and
+   `Browser::sync` updates the toolbar to match.
+4. When the page finishes, the visit is added to history. The title can arrive
+   slightly later, so it is updated separately.
+
+## Decisions worth knowing
+
+- **Built-in pages are protected.** They show your history, so `policy` and
+  `scheme.rs` both refuse to load them inside a website. Stored text is escaped,
+  and only web and file addresses become links.
+- **Files are replaced, not edited.** Each save writes a temporary file and
+  renames it, so a crash can't leave half a file.
+- **Private tabs share a WebKit configuration** within their window, which gives
+  them one temporary cookie store that normal tabs never see.
+- **Don't call AppKit inside `with_store`.** AppKit can call back into Ferrite,
+  which would borrow the store twice and stop the app.

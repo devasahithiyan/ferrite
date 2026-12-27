@@ -1,0 +1,21 @@
+[package]
+name = "ferrite"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.73"
+description = "A small native macOS web browser written in Rust"
+
+[dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-web-kit = "0.3"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[features]
+# Drives the real window through its controls; see src/selftest.rs.
+selftest = []

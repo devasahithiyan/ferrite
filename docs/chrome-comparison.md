@@ -1,0 +1,63 @@
+# Ferrite and Chrome
+
+Ferrite covers everyday browsing in a very small app. Chrome does far more, and
+is the safer choice for banking, work accounts and anything important.
+
+## The main difference: the engine
+
+Chrome ships its own engine, Blink, with the V8 JavaScript engine. Ferrite uses
+WebKit, which comes with macOS and also powers Safari. So:
+
+- Pages look and behave much as they do in Safari, not as in Chrome.
+- Sites that only support Chrome may misbehave.
+- Engine security fixes arrive with macOS updates. Chrome updates itself.
+- Ferrite works on macOS only.
+
+## Side by side
+
+| | Ferrite | Chrome |
+| --- | --- | --- |
+| Engine | WebKit, from macOS | Blink and V8, included |
+| Size on the Mac it was built on | about 0.7 MB | about 1.5 GB |
+| Own code | about 2,000 lines of Rust | millions of lines, mostly C++ |
+| Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
+| Updates | rebuild it yourself | automatic |
+| Tabs, bookmarks, history, find, zoom | yes | yes |
+| Private windows | yes | yes |
+| Downloads | saves files, no list or pause | full manager |
+| Restore tabs | always | optional |
+| Tab groups, pinned tabs, tab search | no | yes |
+| Address bar suggestions | no | yes |
+| Default search | DuckDuckGo, changed in code | Google, changed in settings |
+| Extensions | no | yes |
+| Saved passwords and autofill | no | yes |
+| Sync between devices | no | yes, with a Google account |
+| Profiles | no | yes |
+| Translation | no | yes |
+| Printing | no | yes |
+| Settings page | no | yes |
+| Developer tools | WebKit's Web Inspector | Chrome DevTools |
+| WebUSB, Web Bluetooth, Web Serial | no | yes |
+| Username and password pop-ups (HTTP authentication) | no | yes |
+| Usage reports | none sent by Ferrite | optional, sent to Google |
+
+The sizes aren't like for like: Ferrite is small because the engine is already
+part of macOS.
+
+## Security
+
+Ferrite benefits from WebKit's separate, sandboxed page processes. It also
+blocks unrequested pop-ups, marks downloads for macOS to check, and shows when a
+connection isn't encrypted.
+
+Chrome adds a dedicated security team, frequent updates, Safe Browsing warnings,
+download scanning and per-site permission settings. Ferrite has had no security
+review.
+
+## Not tested in Ferrite
+
+- Signing in with Google, which can refuse browsers it doesn't recognise
+- Passkeys
+- Protected video such as Netflix
+- Video calls
+- Speed and memory use compared with Chrome

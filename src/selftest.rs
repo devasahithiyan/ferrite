@@ -1,0 +1,219 @@
+//! `cargo run --features selftest`: uses the browser through its own controls
+//! against a small local site, prints one line per check, then quits.
+//! Everything it saves, pictures of its own window included, goes in
+//! FERRITE_DATA_DIR, which must be set.
+
+use super::*;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+type Step = (&'static str, Box<dyn Fn() -> bool>);
+
+const EMBED: &str = "<title>blocked</title><iframe src=ferrite://history onload=\"try{if(this.contentWindow.location.href!='about:blank')document.title='LEAK'}catch(e){document.title='LEAK'}\"></iframe>";
+
+fn serve(listener: TcpListener) {
+    for mut stream in listener.incoming().flatten() {
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            let n = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let (extra, body) = match request.split(' ').nth(1).unwrap_or("") {
+                "/one" => ("", "<title>Page one</title><h1>Page one</h1><a id=two href=/two>Go to page two</a>"),
+                "/two" => ("", "<title>Page two</title><h1>The second page</h1><a id=blank target=_blank href=/one>Page one in a new tab</a>"),
+                "/secret" => ("", "<title>Secret</title><h1>Private visit</h1>"),
+                "/embed" => ("", EMBED),
+                "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "hello"),
+                _ => ("", "<title>Other</title>"),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+    }
+}
+
+fn mtm() -> MainThreadMarker {
+    MainThreadMarker::new().unwrap()
+}
+
+/// The newest tab, which is the selected one throughout this test.
+fn now() -> Retained<Browser> {
+    app::tabs().last().cloned().expect("an open tab")
+}
+
+/// Sends an action to the current tab, or to the app if tabs don't handle it.
+fn menu(action: Sel) -> bool {
+    let app = NSApplication::sharedApplication(mtm());
+    let tab = now();
+    let target: Option<&AnyObject> = if tab.respondsToSelector(action) { Some(&tab) } else { None };
+    unsafe { app.sendAction_to_from(action, target, None) }
+}
+
+fn js(code: &str) -> bool {
+    unsafe { now().ivars().web.evaluateJavaScript_completionHandler(&NSString::from_str(code), None) };
+    true
+}
+
+fn enter(text: &str) -> bool {
+    let tab = now();
+    let field = &tab.ivars().address;
+    tab.select_address();
+    field.setStringValue(&NSString::from_str(text));
+    unsafe { field.sendAction_to(field.action(), field.target().as_deref()) }
+}
+
+/// The page is loaded and the address bar agrees.
+fn at(url: &str) -> bool {
+    let tab = now();
+    let shown = tab.ivars().address.stringValue().to_string();
+    tab.url() == url && !unsafe { tab.ivars().web.isLoading() } && (url == HOME || shown == url)
+}
+
+fn status(text: &str) -> bool {
+    let tab = now();
+    let s = &tab.ivars().status;
+    !s.isHidden() && s.stringValue().to_string().contains(text)
+}
+
+fn tab_count() -> usize {
+    now().ivars().window.tabbedWindows().map_or(1, |t| t.count())
+}
+
+/// Draws this app's own window, then the page, into image files.
+fn shot(name: &'static str) -> bool {
+    let tab = now();
+    let window = &tab.ivars().window;
+    let bar = window.tabGroup().map_or(false, |g| g.isTabBarVisible());
+    println!("     tab bar visible: {bar}, height above page area: {}", window.frame().size.height - window.contentLayoutRect().size.height);
+    let dir = crate::store::Store::default_dir();
+    let frame = unsafe { tab.ivars().window.contentView().unwrap().superview() }.unwrap();
+    let rep = frame.bitmapImageRepForCachingDisplayInRect(frame.bounds()).unwrap();
+    frame.cacheDisplayInRect_toBitmapImageRep(frame.bounds(), &rep);
+    let page = dir.join(format!("{name}-page.tiff"));
+    let done = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+        if let Some(data) = unsafe { image.as_ref() }.and_then(|i| i.TIFFRepresentation()) {
+            let _ = std::fs::write(&page, data.to_vec());
+        }
+    });
+    unsafe { tab.ivars().web.takeSnapshotWithConfiguration_completionHandler(None, &done) };
+    let window = rep.TIFFRepresentation();
+    window.map_or(false, |d| std::fs::write(dir.join(format!("{name}-window.tiff")), d.to_vec()).is_ok())
+}
+
+fn steps(site: String) -> Vec<Step> {
+    fn s(name: &'static str, f: impl Fn() -> bool + 'static) -> Step {
+        (name, Box::new(f))
+    }
+    let is_at = |page: &str| {
+        let url = format!("{site}/{page}");
+        move || at(&url)
+    };
+    let go = |page: &str| {
+        let typed = format!("{}/{page}", site.trim_start_matches("http://"));
+        move || enter(&typed)
+    };
+    vec![
+        s("  starts on the home page", || at(HOME) && app::tabs().len() == 1),
+        s("picture: home", || shot("home")),
+        s("type an address", go("one")),
+        s("  page loads", is_at("one")),
+        s("  bookmark it", || menu(sel!(toggleBookmark:)) && status("Bookmark added")),
+        s("picture: page", || shot("page")),
+        s("follow a link", || js("document.querySelector('#two').click()")),
+        s("  arrives", is_at("two")),
+        s("back", || menu(sel!(pageBack:))),
+        s("  arrives", is_at("one")),
+        s("forward", || menu(sel!(pageForward:))),
+        s("  arrives", is_at("two")),
+        s("find missing text", || {
+            menu(sel!(showFind:));
+            now().ivars().find_field.setStringValue(ns_string!("zebra"));
+            menu(sel!(findNext:))
+        }),
+        s("  says no matches", || now().ivars().find_result.stringValue().to_string() == "No matches"),
+        s("find present text", || {
+            now().ivars().find_field.setStringValue(ns_string!("second"));
+            menu(sel!(findNext:))
+        }),
+        s("  message clears", || now().ivars().find_result.stringValue().is_empty()),
+        s("picture: find", || shot("find")),
+        s("close find", || menu(sel!(hideFind:)) && now().ivars().find_bar.isHidden()),
+        s("zoom", || menu(sel!(zoomPageIn:)) && status("Zoom 110%") && menu(sel!(zoomPageReset:))),
+        s("target=_blank link", || js("document.querySelector('#blank').click()")),
+        s("  opens a tab", is_at("one")),
+        s("  in the same window", || app::tabs().len() == 2 && tab_count() == 2),
+        s("picture: tabs", || shot("tabs")),
+        s("page confirm()", || js("document.title = confirm('Sure?') ? 'yes' : 'no'")),
+        s("answer OK", || {
+            NSApplication::sharedApplication(mtm()).stopModalWithCode(NSAlertFirstButtonReturn);
+            true
+        }),
+        s("  page gets the answer", || now().title() == "yes"),
+        s("download", || js("location.href = '/file'")),
+        s("  is saved", || status("Saved report.txt") && downloads_dir().join("report.txt").exists()),
+        s("close tab", || menu(sel!(performClose:)) || { now().window().performClose(None); true }),
+        s("  one left", || app::tabs().len() == 1),
+        s("reopen closed tab", || menu(sel!(reopenTab:))),
+        s("  is back", is_at("one")),
+        s("unreachable site", || enter("localhost:59999")),
+        s("  shows the error page", || now().title() == "Page didn't load"),
+        s("picture: error", || shot("error")),
+        s("history", || menu(sel!(showHistory:))),
+        s("  has page titles", || app::with_store(|s| s.history.iter().all(|e| !e.title.is_empty()))),
+        s("  loads", || at("ferrite://history") && now().title() == "History"),
+        s("picture: history", || shot("history")),
+        s("site embeds history", go("embed")),
+        s("  is blocked", || now().title() == "blocked"),
+        s("private window", || menu(sel!(newPrivateWindow:))),
+        s("  is separate", || now().is_private() && tab_count() == 1),
+        s("visit a page", go("secret")),
+        s("  arrives", is_at("secret")),
+        s("  isn't in history", || app::with_store(|s| s.history.iter().all(|e| !e.url.contains("secret")))),
+        s("picture: private", || shot("private")),
+        s("close private window", || { now().window().performClose(None); true }),
+        s("  closes", || !now().is_private()),
+        s("real site", || enter("en.wikipedia.org/wiki/Rust_(programming_language)")),
+        s("  loads", || now().title().contains("Rust") && now().url().starts_with("https://en.wikipedia.org/")),
+        s("picture: wikipedia", || shot("wikipedia")),
+    ]
+}
+
+pub fn start() {
+    let dir = std::env::var("FERRITE_DATA_DIR").expect("set FERRITE_DATA_DIR for the self-test");
+    // Keeps the test download out of the real Downloads folder.
+    std::env::set_var("HOME", &dir);
+    std::fs::create_dir_all(downloads_dir()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let steps = steps(format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port()));
+    std::thread::spawn(move || serve(listener));
+
+    let (next, failed, tries) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let tick = RcBlock::new(move |_: ptr::NonNull<NSTimer>| {
+        let n = next.replace(next.get() + 1);
+        if let Some((name, step)) = steps.get(n) {
+            let ok = step();
+            // Indented steps are checks: give the page up to 8 seconds.
+            if !ok && name.starts_with("  ") && tries.get() < 20 {
+                tries.set(tries.get() + 1);
+                return next.set(n);
+            }
+            tries.set(0);
+            println!("{} {name}", if ok { "ok  " } else { "FAIL" });
+            if !ok {
+                failed.set(failed.get() + 1);
+                let tab = now();
+                println!("     url={} title={} status={}", tab.url(), tab.title(), tab.ivars().status.stringValue());
+            }
+        } else if n == steps.len() {
+            println!("{} failed", failed.get());
+            menu(sel!(terminate:));
+        }
+    });
+    // Common modes, so it keeps going while a dialog is open.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(0.4, true, &tick);
+        NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+    }
+}
