@@ -3,9 +3,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -16,7 +16,7 @@ use objc2_foundation::*;
 use objc2_web_kit::*;
 
 use crate::ui::{self, rect, Capsule, Choice, Floating, From, Icon, Suggestions, PLACE};
-use crate::{address, app, pages, scheme, store};
+use crate::{address, app, blocker, downloads, pages, scheme, store};
 
 #[cfg(feature = "selftest")]
 #[path = "selftest.rs"]
@@ -49,8 +49,9 @@ pub struct Ivars {
     status: Retained<NSTextField>,
     private: bool,
     showing_error: Cell<bool>,
-    /// Where each running download is being saved.
-    downloads: RefCell<Vec<(Retained<WKDownload>, PathBuf)>>,
+    /// When the page last crashed, and whether it still needs reloading.
+    crashed: Cell<Option<Instant>>,
+    needs_reload: Cell<bool>,
 }
 
 define_class!(
@@ -231,6 +232,11 @@ define_class!(
             self.sync();
         }
 
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn seen(&self, _: &NSNotification) {
+            self.recover();
+        }
+
         #[unsafe(method(windowDidResize:))]
         fn resized(&self, _: &NSNotification) {
             self.ivars().suggestions.panel.hide();
@@ -253,6 +259,10 @@ define_class!(
             // Outlives this call, because AppKit is still using the window.
             let _ = Retained::autorelease_ptr(self.retain());
             app::remove(self);
+            app::save_tabs_soon();
+            if app::tabs().iter().all(|t| !t.is_private()) {
+                downloads::forget_private();
+            }
         }
     }
 
@@ -417,17 +427,23 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn crashed(&self, _web: &WKWebView) {
-            self.say("This page stopped working. Reload it to try again.");
+            let i = self.ivars();
+            let before = i.crashed.replace(Some(Instant::now()));
+            if before.map_or(false, |t| t.elapsed() < Duration::from_secs(60)) {
+                return self.say("This page keeps crashing. Reload it to try again.");
+            }
+            i.needs_reload.set(true);
+            self.recover();
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_download(&self, _w: &WKWebView, _a: &WKNavigationAction, d: &WKDownload) {
-            unsafe { d.setDelegate(Some(ProtocolObject::from_ref(self))) };
+            downloads::begin(d, self.ivars().private);
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_download(&self, _w: &WKWebView, _r: &WKNavigationResponse, d: &WKDownload) {
-            unsafe { d.setDelegate(Some(ProtocolObject::from_ref(self))) };
+            downloads::begin(d, self.ivars().private);
         }
     }
 
@@ -500,36 +516,6 @@ define_class!(
             } else {
                 done.call((ptr::null_mut(),));
             }
-        }
-    }
-
-    unsafe impl WKDownloadDelegate for Browser {
-        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
-        fn download_destination(
-            &self,
-            download: &WKDownload,
-            _response: &NSURLResponse,
-            name: &NSString,
-            done: &DynBlock<dyn Fn(*mut NSURL)>,
-        ) {
-            let path = free_path(downloads_dir(), &name.to_string());
-            self.say(&format!("Downloading {}…", file_name(&path)));
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-            self.ivars().downloads.borrow_mut().push((download.retain(), path));
-            done.call((Retained::as_ptr(&url).cast_mut(),));
-        }
-
-        #[unsafe(method(downloadDidFinish:))]
-        fn download_finished(&self, download: &WKDownload) {
-            if let Some(path) = self.end_download(download) {
-                self.say(&format!("Saved {} to Downloads.", file_name(&path)));
-            }
-        }
-
-        #[unsafe(method(download:didFailWithError:resumeData:))]
-        fn download_failed(&self, download: &WKDownload, error: &NSError, _resume: Option<&NSData>) {
-            self.end_download(download);
-            self.say(&format!("Download failed: {}", error.localizedDescription()));
         }
     }
 );
@@ -663,6 +649,7 @@ impl Browser {
             "http" | "https" | "file" => {}
             "about" | "data" | "blob" | "javascript" => return WKNavigationActionPolicy::Allow,
             // Built-in pages show history, so websites may not embed them.
+            "ferrite" if main_frame && downloads::act(&text) => return WKNavigationActionPolicy::Cancel,
             "ferrite" if main_frame => return WKNavigationActionPolicy::Allow,
             "mailto" | "tel" | "facetime" | "sms" if clicked => {
                 NSWorkspace::sharedWorkspace().openURL(&url);
@@ -689,6 +676,7 @@ impl Browser {
 
     /// Brings the toolbar and window title in line with the page.
     fn sync(&self) {
+        app::save_tabs_soon();
         let i = self.ivars();
         let url = self.url();
         let title = self.title();
@@ -847,10 +835,27 @@ impl Browser {
         alert.runModal() == NSAlertFirstButtonReturn
     }
 
-    fn end_download(&self, download: &WKDownload) -> Option<PathBuf> {
-        let mut all = self.ivars().downloads.borrow_mut();
-        let at = all.iter().position(|(d, _)| ptr::eq(&**d, download))?;
-        Some(all.remove(at).1)
+    /// Reloads a page that crashed, once it's on screen. macOS can end several
+    /// hidden pages at once when memory is short, so those wait until needed.
+    fn recover(&self) {
+        let i = self.ivars();
+        if i.needs_reload.get() && i.window.occlusionState().contains(NSWindowOcclusionState::Visible) {
+            i.needs_reload.set(false);
+            unsafe { i.web.reload() };
+            self.say("This page crashed, so Ferrite reloaded it.");
+        }
+    }
+
+    pub fn reload(&self) {
+        unsafe { self.ivars().web.reload() };
+    }
+
+    pub fn run_script(&self, script: &str) {
+        unsafe { self.ivars().web.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
+    }
+
+    pub fn scripts(&self) -> Retained<WKUserContentController> {
+        unsafe { self.ivars().web.configuration().userContentController() }
     }
 
     fn select_address(&self) {
@@ -906,6 +911,7 @@ fn new_configuration(private: bool, mtm: MainThreadMarker) -> Retained<WKWebView
         config.setApplicationNameForUserAgent(Some(ns_string!("Version/27.2 Safari/605.1.15")));
         let handler = scheme::Pages::new(mtm);
         config.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), ns_string!("ferrite"));
+        blocker::attach(&config.userContentController());
         let prefs = config.preferences();
         prefs.setElementFullscreenEnabled(true);
         // Blocks pop-ups that aren't the result of a click.
@@ -1012,7 +1018,8 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
         status,
         private,
         showing_error: Cell::new(false),
-        downloads: RefCell::new(Vec::new()),
+        crashed: Cell::new(None),
+        needs_reload: Cell::new(false),
     }
 }
 
@@ -1031,46 +1038,4 @@ fn ns_url(text: &str) -> Option<Retained<NSURL>> {
 
 fn is_web(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
-}
-
-fn downloads_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Downloads")
-}
-
-fn file_name(path: &std::path::Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// A path in `dir` that doesn't exist yet: "a.pdf", then "a 2.pdf", and so on.
-fn free_path(dir: PathBuf, suggested: &str) -> PathBuf {
-    let name = suggested.replace(['/', ':', '\0'], "-");
-    let name = name.trim_start_matches('.');
-    let name = if name.is_empty() { "download" } else { name };
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
-        _ => (name, String::new()),
-    };
-    let mut path = dir.join(name);
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{stem} {n}{ext}"));
-        n += 1;
-    }
-    path
-}
-
-#[cfg(test)]
-mod tests {
-    use super::free_path;
-
-    #[test]
-    fn downloads_never_overwrite_or_escape() {
-        let dir = std::env::temp_dir().join(format!("ferrite-dl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.pdf"), "").unwrap();
-        assert_eq!(free_path(dir.clone(), "a.pdf"), dir.join("a 2.pdf"));
-        assert_eq!(free_path(dir.clone(), "../../x"), dir.join("-..-x"));
-        assert_eq!(free_path(dir.clone(), ""), dir.join("download"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }

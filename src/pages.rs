@@ -15,7 +15,7 @@ const ARRIVE: &str = "if(!document.hidden){document.body.classList.add('arrive')
 const FILTER: &str = include_str!("filter.js");
 
 /// `script` runs under a nonce, so nothing else on the page can.
-fn page(title: &str, class: &str, body: &str, script: &str) -> String {
+pub fn page(title: &str, class: &str, body: &str, script: &str) -> String {
     let nonce = RandomState::new().build_hasher().finish();
     format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\

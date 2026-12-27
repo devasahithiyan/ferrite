@@ -11,7 +11,9 @@ There is no JavaScript interface layer and no cross-platform toolkit.
 | File | Contents |
 | --- | --- |
 | `src/app.rs` | Menus, shared state, starting and quitting |
-| `src/browser.rs` | One tab: toolbar, page, dialogs, downloads |
+| `src/browser.rs` | One tab: toolbar, page, dialogs |
+| `src/downloads.rs` | Saving files, and the downloads page |
+| `src/blocker.rs` | The ad blocker's rules, built from `blocklist.txt` |
 | `src/ui.rs` | The toolbar pieces, floating panels and animations |
 | `src/address.rs` | Decides whether typed text is an address or a search |
 | `src/store.rs` | History, bookmarks and the saved session |
@@ -55,6 +57,12 @@ suggestions are `ui::Floating` panels, so opening one never moves the page.
 - **Built-in pages are protected.** They show your history, so `policy` and
   `scheme.rs` both refuse to load them inside a website. Stored text is escaped,
   and only web and file addresses become links.
+- **Links on the downloads page carry a key** that changes at every start, so a
+  website can't make one that opens or removes a file.
+- **Open tabs are saved a second after they change**, not only when quitting.
+- **WebKit blocks the ads itself**, from rules it compiles at start. Tabs open
+  once the rules are ready. Your own visits are never blocked, only what a page
+  loads from another company.
 - **Files are replaced, not edited.** Each save writes a temporary file and
   renames it, so a crash can't leave half a file.
 - **Private tabs share a WebKit configuration** within their window, which gives

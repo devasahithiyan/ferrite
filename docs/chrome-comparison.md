@@ -22,12 +22,13 @@ WebKit, which comes with macOS and also powers Safari. So:
 | --- | --- | --- |
 | Engine | WebKit, from macOS | Blink and V8, included |
 | Size on the Mac it was built on | about 0.7 MB | about 1.5 GB |
-| Own code | about 3,100 lines of Rust | millions of lines, mostly C++ |
+| Own code | about 3,900 lines of Rust | millions of lines, mostly C++ |
 | Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
 | Updates | rebuild it yourself | automatic |
 | Tabs, bookmarks, history, find, zoom | yes | yes |
 | Private windows | yes | yes |
-| Downloads | saves files, no list or pause | full manager |
+| Downloads | list with progress and cancel, no pause | full manager |
+| Ad blocking | built in, short list | needs an extension |
 | Restore tabs | always | optional |
 | Tab groups, pinned tabs, tab search | no | yes |
 | Address bar suggestions | from bookmarks and history | also from the web |

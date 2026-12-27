@@ -39,13 +39,17 @@ and bookmarks.
 
 ## Features
 
-- Tabs, including reopening closed tabs and restoring tabs at the next start
+- Tabs, including reopening closed tabs and restoring tabs at the next start,
+  even after a crash
+- Ads and trackers from about 140 companies blocked, with a switch for each site
 - One bar for addresses and searches (Google), with suggestions from your
   bookmarks and history
 - Dark by default, websites included. **View > Dark Mode** switches it off
 - Bookmarks and history, with pages you can filter
 - Private windows, with separate cookies and no history
-- Downloads, saved to your Downloads folder without overwriting files
+- Downloads, with a list that shows progress and lets you cancel, open or find a
+  file. Nothing is overwritten
+- Pages that crash reload themselves once
 - Find on page, page zoom, full screen, swipe to go back
 - Pop-ups blocked unless you clicked something
 - WebKit's Web Inspector, from the right-click menu
@@ -65,14 +69,24 @@ and bookmarks.
 | ⌘+, ⌘-, ⌘0 | Zoom in, zoom out, actual size |
 | ⌘D, ⇧⌘B | Bookmark this page, show bookmarks |
 | ⌘Y, ⇧⌘H | Show history, home page |
+| ⇧⌘J | Show downloads |
 | ⌘-click | Open a link in a background tab |
+
+## Ad blocking
+
+**View > Block Ads** turns it on or off everywhere. If a site misbehaves, use
+**View > Allow Ads on This Site**. The list is `src/blocklist.txt`, one server per
+line. It's short and written for Ferrite, so it catches the big ad networks but
+less than uBlock Origin does. It doesn't stop video ads on YouTube or ads a site
+serves itself, and some blocked ads leave an empty box.
 
 ## Your data
 
-History, bookmarks and open tabs are plain text files in
+History, bookmarks, the downloads list and open tabs are plain text files in
 `~/Library/Application Support/Ferrite`. They are not encrypted and never leave
 your Mac. WebKit stores cookies and caches separately. **Ferrite > Clear
-Browsing Data** deletes history, cookies and caches, and keeps bookmarks.
+Browsing Data** deletes history, cookies and
+caches, empties the downloads list, and keeps bookmarks and downloaded files.
 
 Set `FERRITE_DATA_DIR` to keep the text files somewhere else.
 
@@ -85,7 +99,7 @@ cargo test                                                   # logic
 FERRITE_DATA_DIR=/tmp/ferrite cargo run --features selftest  # the real window
 ```
 
-The second one opens the browser, uses it for about half a minute, prints a
+The second one opens the browser, uses it for under a minute, prints a
 result for each step and quits. Its last step needs an internet connection.
 
 ## License

@@ -1,6 +1,6 @@
 //! The application: shared state, the menu bar, and starting and quitting.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -12,13 +12,18 @@ use objc2_web_kit::WKWebsiteDataStore;
 
 use crate::browser::{Browser, HOME};
 use crate::store::Store;
+use crate::{blocker, downloads};
 
 // All UI code runs on the main thread, so its state can live there.
 thread_local! {
     static STORE: RefCell<Store> = RefCell::new(Store::open(Store::default_dir()));
     static TABS: RefCell<Vec<Retained<Browser>>> = const { RefCell::new(Vec::new()) };
-    static FRONT: std::cell::Cell<*const NSWindow> = const { std::cell::Cell::new(std::ptr::null()) };
+    static FRONT: Cell<*const NSWindow> = const { Cell::new(std::ptr::null()) };
     static CLOSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static SAVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Whether the open tabs are about to be saved. Starts true, so that nothing
+    /// is saved until the last session has been opened again.
+    static SAVING: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Don't call into AppKit from `f`: it may call back and borrow the store again.
@@ -54,7 +59,50 @@ pub fn tabs() -> Vec<Retained<Browser>> {
     TABS.with(|t| t.borrow().clone())
 }
 
-fn current(mtm: MainThreadMarker) -> Option<Retained<Browser>> {
+/// Saves the open tabs in a second, so a crash loses nothing. Loading a page
+/// changes its address several times, and this turns those into one save.
+pub fn save_tabs_soon() {
+    if !SAVING.with(|s| s.replace(true)) {
+        save_tabs_later();
+    }
+}
+
+fn save_tabs_later() {
+    let save = RcBlock::new(|_: std::ptr::NonNull<NSTimer>| {
+        SAVING.with(|s| s.set(false));
+        save_tabs();
+    });
+    // SAFETY: the block is only called on this thread.
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &save) };
+}
+
+fn save_tabs() {
+    let urls: Vec<String> =
+        tabs().iter().filter(|b| !b.is_private()).map(|b| b.url()).filter(|u| !u.is_empty()).collect();
+    if SAVED.with(|s| s.replace(urls.clone())) != urls {
+        with_store(|s| s.save_session(&urls));
+    }
+}
+
+/// Opens the addresses given on the command line, or the last session.
+fn open_first_tabs(mtm: MainThreadMarker) {
+    let mut urls: Vec<String> = std::env::args().skip(1).filter_map(|a| crate::address::resolve(&a)).collect();
+    // A link opened from another app may already have made a window.
+    if urls.is_empty() && tabs().is_empty() {
+        urls = with_store(|s| s.session());
+        if urls.is_empty() {
+            urls.push(HOME.into());
+        }
+    }
+    for url in urls {
+        let beside = tabs().last().cloned();
+        Browser::open(&url, false, beside.as_deref(), true);
+    }
+    NSApplication::sharedApplication(mtm).activate();
+    save_tabs_later();
+}
+
+pub fn current(mtm: MainThreadMarker) -> Option<Retained<Browser>> {
     let app = NSApplication::sharedApplication(mtm);
     let window = app.keyWindow().or_else(|| app.mainWindow())?;
     tabs().into_iter().find(|b| std::ptr::eq(b.window(), &*window))
@@ -72,20 +120,9 @@ define_class!(
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _: &NSNotification) {
-            let mut urls: Vec<String> =
-                std::env::args().skip(1).filter_map(|a| crate::address::resolve(&a)).collect();
-            // A link opened from another app may already have made a window.
-            if urls.is_empty() && tabs().is_empty() {
-                urls = with_store(|s| s.session());
-                if urls.is_empty() {
-                    urls.push(HOME.into());
-                }
-            }
-            for url in urls {
-                let beside = tabs().last().cloned();
-                Browser::open(&url, false, beside.as_deref(), true);
-            }
-            NSApplication::sharedApplication(self.mtm()).activate();
+            // The ad blocker comes first, so it covers the first page too.
+            let mtm = self.mtm();
+            blocker::update(mtm, move || open_first_tabs(mtm));
         }
 
         // Links clicked in other apps, if Ferrite is the default browser.
@@ -109,12 +146,31 @@ define_class!(
 
         #[unsafe(method(applicationWillTerminate:))]
         fn quitting(&self, _: &NSNotification) {
-            let open: Vec<_> = tabs().into_iter().filter(|b| !b.is_private()).collect();
-            if let Some(tab) = open.last() {
+            if let Some(tab) = tabs().iter().rev().find(|b| !b.is_private()) {
                 tab.window().saveFrameUsingName(ns_string!("main"));
             }
-            let urls: Vec<String> = open.iter().map(|b| b.url()).filter(|u| !u.is_empty()).collect();
-            with_store(|s| s.save_session(&urls));
+            save_tabs();
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_quit(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            let running = downloads::running();
+            if running == 0 {
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(ns_string!("Quit and stop downloading?"));
+            alert.setInformativeText(&NSString::from_str(&match running {
+                1 => "A file is still downloading. You'd have to start it again.".to_string(),
+                n => format!("{n} files are still downloading. You'd have to start them again."),
+            }));
+            alert.addButtonWithTitle(ns_string!("Keep Downloading"));
+            alert.addButtonWithTitle(ns_string!("Quit"));
+            if alert.runModal() == NSAlertFirstButtonReturn {
+                NSApplicationTerminateReply::TerminateCancel
+            } else {
+                NSApplicationTerminateReply::TerminateNow
+            }
         }
 
         #[unsafe(method(applicationSupportsSecureRestorableState:))]
@@ -154,7 +210,7 @@ define_class!(
             let alert = NSAlert::new(self.mtm());
             alert.setMessageText(ns_string!("Clear history and website data?"));
             alert.setInformativeText(ns_string!(
-                "This deletes your history, cookies and cached files, and signs you out of websites. Bookmarks and downloads are kept. You can't undo this."
+                "This deletes your history, cookies and cached files, and signs you out of websites. It also empties the downloads list. Bookmarks and downloaded files are kept. You can't undo this."
             ));
             alert.addButtonWithTitle(ns_string!("Clear"));
             alert.addButtonWithTitle(ns_string!("Cancel"));
@@ -163,6 +219,7 @@ define_class!(
             }
             with_store(|s| s.clear_history());
             CLOSED.with(|c| c.borrow_mut().clear());
+            downloads::clear();
             let tab = current(self.mtm());
             let done = RcBlock::new(move || {
                 if let Some(tab) = &tab {
@@ -188,9 +245,47 @@ define_class!(
 
         #[unsafe(method(openDownloads:))]
         fn open_downloads(&self, _: Option<&AnyObject>) {
-            let home = std::env::var("HOME").unwrap_or_default();
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&format!("{home}/Downloads")));
-            NSWorkspace::sharedWorkspace().openURL(&url);
+            match current(self.mtm()) {
+                Some(tab) => tab.load(downloads::URL),
+                None => Browser::open(downloads::URL, false, None, true),
+            }
+        }
+
+        #[unsafe(method(toggleBlocker:))]
+        fn toggle_blocker(&self, _: Option<&AnyObject>) {
+            let tab = current(self.mtm());
+            blocker::toggle(self.mtm(), move || {
+                if let Some(tab) = &tab {
+                    tab.reload();
+                    tab.say(if blocker::is_on() { "Blocking ads." } else { "Ad blocking is off." });
+                }
+            });
+        }
+
+        #[unsafe(method(toggleAdsHere:))]
+        fn toggle_ads_here(&self, _: Option<&AnyObject>) {
+            let Some(tab) = current(self.mtm()) else { return };
+            let Some(site) = blocker::site(&tab.url()) else { return };
+            blocker::toggle_site(&site.clone(), tab.is_private(), self.mtm(), move || {
+                tab.reload();
+                let allowed = blocker::is_allowed(&site);
+                tab.say(&format!("{} ads on {site}.", if allowed { "Allowing" } else { "Blocking" }));
+            });
+        }
+
+        // Called for each of this object's menu items as its menu opens.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self, item: &NSMenuItem) -> bool {
+            let tick = |on: bool| item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+            let action = item.action();
+            if action == Some(sel!(toggleBlocker:)) {
+                tick(blocker::is_on());
+            } else if action == Some(sel!(toggleAdsHere:)) {
+                let site = current(self.mtm()).and_then(|t| blocker::site(&t.url()));
+                tick(site.as_deref().map_or(false, blocker::is_allowed));
+                return (blocker::is_on() && site.is_some()).into();
+            }
+            true
         }
     }
 );
@@ -247,7 +342,7 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
             ("Reopen Closed Tab", sel!(reopenTab:), "T"),
             ("Open Address…", sel!(focusAddress:), "l"),
             line,
-            ("Downloads", sel!(openDownloads:), ""),
+            ("Show Downloads", sel!(openDownloads:), "J"),
             line,
             ("Close Tab", sel!(performClose:), "w"),
         ]),
@@ -270,6 +365,9 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
             ("Zoom In", sel!(zoomPageIn:), "+"),
             ("Zoom Out", sel!(zoomPageOut:), "-"),
             ("Actual Size", sel!(zoomPageReset:), "0"),
+            line,
+            ("Block Ads", sel!(toggleBlocker:), ""),
+            ("Allow Ads on This Site", sel!(toggleAdsHere:), ""),
             line,
             ("Dark Mode", sel!(toggleDarkMode:), ""),
             ("Enter Full Screen", sel!(toggleFullScreen:), ""),

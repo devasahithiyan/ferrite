@@ -7,9 +7,13 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
+use crate::downloads::downloads_dir;
+
 type Step = (&'static str, Box<dyn Fn() -> bool>);
 
 const EMBED: &str = "<title>blocked</title><iframe src=ferrite://history onload=\"try{if(this.contentWindow.location.href!='about:blank')document.title='LEAK'}catch(e){document.title='LEAK'}\"></iframe>";
+
+const ADS: &str = "<title>clean</title><script>document.write('<script src=http://localhost:' + location.port + '/ad.js><\\/script>')</script>";
 
 fn serve(listener: TcpListener) {
     for mut stream in listener.incoming().flatten() {
@@ -20,6 +24,17 @@ fn serve(listener: TcpListener) {
             let (extra, body) = match request.split(' ').nth(1).unwrap_or("") {
                 "/one" => ("", "<title>Page one</title><h1>Page one</h1><a id=two href=/two>Go to page two</a>"),
                 "/two" => ("", "<title>Page two</title><h1>The second page</h1><a id=blank target=_blank href=/one>Page one in a new tab</a>"),
+                "/crash" => ("", "<title>Before</title><script>if(sessionStorage.n)document.title='Reloaded';sessionStorage.n=1</script>"),
+                "/ads" => ("", ADS),
+                "/ad.js" => ("", "document.title = 'AD'"),
+                "/slow" => {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"big <b>.zip\"\r\nContent-Length: 40000000\r\n\r\n");
+                    // About 20 seconds, unless it's cancelled.
+                    while stream.write_all(&[0; 200_000]).is_ok() {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    return;
+                }
                 "/secret" => ("", "<title>Secret</title><h1>Private visit</h1>"),
                 "/embed" => ("", EMBED),
                 "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "hello"),
@@ -71,6 +86,21 @@ fn menu(action: Sel) -> bool {
 fn js(code: &str) -> bool {
     unsafe { now().ivars().web.evaluateJavaScript_completionHandler(&NSString::from_str(code), None) };
     true
+}
+
+/// Puts the answer in the page's title, where `title` can see it.
+fn check(code: &str) {
+    js(&format!("document.title = String({code})"));
+}
+
+fn at_page(name: &str) -> bool {
+    now().url().ends_with(name) && !unsafe { now().ivars().web.isLoading() }
+}
+
+/// Ends the page's own process, as a real crash would.
+fn crash() -> bool {
+    let id: i32 = unsafe { msg_send![&*now().ivars().web, _webProcessIdentifier] };
+    id > 1 && std::process::Command::new("/bin/kill").args(["-9", &id.to_string()]).status().map_or(false, |s| s.success())
 }
 
 fn enter(text: &str) -> bool {
@@ -177,6 +207,35 @@ fn steps(site: String) -> Vec<Step> {
         s("  page gets the answer", || now().title() == "yes"),
         s("download", || js("location.href = '/file'")),
         s("  is saved", || status("Saved report.txt") && downloads_dir().join("report.txt").exists()),
+        s("a slow download", || js("location.href = '/slow'")),
+        s("downloads page", || menu(sel!(openDownloads:))),
+        s("  shows both", || at("ferrite://downloads") && downloads::running() == 1 && { check("document.querySelectorAll('li').length == 2 && !document.querySelector('li b b') && document.querySelector('progress').value > .05"); now().title() == "true" }),
+        s("picture: downloads", || shot("downloads")),
+        s("website-made link", || js("document.title = ''; location.href = 'ferrite://downloads/clear/0?0'")),
+        s("  does nothing", || now().title() == "Downloads" && downloads::running() == 1 && { check("document.querySelectorAll('li').length == 2"); true }),
+        s("cancel it", || js("document.querySelector('a[href*=cancel]').click()")),
+        s("  stops and leaves no file", || downloads::running() == 0 && std::fs::read_dir(downloads_dir()).unwrap().count() == 1),
+        s("  says so", || { check("document.querySelector('li span').textContent == 'Cancelled'"); now().title() == "true" }),
+        s("  is kept for next time", || crate::store::read(&crate::store::Store::default_dir().join("downloads.tsv")).len() == 1),
+        s("page with an ad", go("ads")),
+        s("  ad is blocked", || at_page("ads") && now().title() == "clean"),
+        s("(let it settle)", || true),
+        s("  and stays blocked", || now().title() == "clean"),
+        s("allow ads here", || menu(sel!(toggleAdsHere:))),
+        s("  ad loads", || now().title() == "AD" && status("Allowing ads on 127.0.0.1")),
+        s("block them again", || menu(sel!(toggleAdsHere:))),
+        s("  ad is gone", || now().title() == "clean"),
+        s("open a page", go("crash")),
+        s("  arrives", || now().title() == "Before"),
+        s("crash it", crash),
+        s("  comes back by itself", || now().title() == "Reloaded" && status("crashed, so Ferrite reloaded it")),
+        s("crash it again", crash),
+        s("  stops trying", || status("keeps crashing")),
+        s("reload", || menu(sel!(pageReload:))),
+        s("  works", || now().title() == "Reloaded"),
+        s("  open tabs are already saved", || app::with_store(|s| s.session()).last().map_or(false, |u| u.ends_with("/crash"))),
+        s("back to page one", go("one")),
+        s("  arrives", is_at("one")),
         s("close tab", || menu(sel!(performClose:)) || { now().window().performClose(None); true }),
         s("  one left", || app::tabs().len() == 1),
         s("reopen closed tab", || menu(sel!(reopenTab:))),

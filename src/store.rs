@@ -173,7 +173,7 @@ fn entry(url: &str, title: &str) -> Entry {
     Entry { time, url: clean(url), title: clean(title) }
 }
 
-fn read(path: &Path) -> Vec<Entry> {
+pub fn read(path: &Path) -> Vec<Entry> {
     let text = fs::read_to_string(path).unwrap_or_default();
     text.lines()
         .filter_map(|line| {
@@ -188,7 +188,7 @@ fn read(path: &Path) -> Vec<Entry> {
 }
 
 /// Writes to a temporary file first so a crash cannot truncate the real one.
-fn write(path: &Path, entries: &[Entry]) -> io::Result<()> {
+pub fn write(path: &Path, entries: &[Entry]) -> io::Result<()> {
     let text: String =
         entries.iter().map(|e| format!("{}\t{}\t{}\n", e.time, e.url, e.title)).collect();
     let tmp = path.with_extension("tmp");

@@ -6,7 +6,7 @@ use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly}
 use objc2_foundation::*;
 use objc2_web_kit::*;
 
-use crate::{app, pages};
+use crate::{app, downloads, pages};
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements and Pages has no Drop.
@@ -34,7 +34,10 @@ define_class!(
                     .URL()
                     .filter(|_| own_page)
                     .and_then(|u| u.host())
-                    .and_then(|h| app::with_store(|s| pages::internal(&h.to_string(), s, private)));
+                    .and_then(|h| match h.to_string().as_str() {
+                        "downloads" => Some(downloads::page(private)),
+                        name => app::with_store(|s| pages::internal(name, s, private)),
+                    });
                 let (Some(url), Some(html)) = (request.URL(), html) else {
                     let error = NSError::errorWithDomain_code_userInfo(NSURLErrorDomain, -1100, None);
                     return task.didFailWithError(&error);
