@@ -72,7 +72,7 @@ and bookmarks.
 | ⌘F, ⌘G, ⇧⌘G | Find, next match, previous match |
 | ⌘+, ⌘-, ⌘0 | Zoom in, zoom out, actual size |
 | ⌘D, ⇧⌘B | Bookmark this page, show bookmarks |
-| ⌘Y, ⇧⌘H | Show history, home page |
+| ⌘Y, ⇧⌘H | Show history, home page (Google unless you change it in Settings) |
 | ⇧⌘J | Show downloads |
 | ⌘P | Print, or save as a PDF |
 | ⌘, | Settings |

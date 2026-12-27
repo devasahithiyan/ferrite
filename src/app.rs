@@ -130,7 +130,7 @@ pub fn restore(pages: Vec<Entry>) {
     if let Some(tab) = opened.get(front) {
         tab.window().makeKeyAndOrderFront(None);
         tab.wake();
-        if tab.url() == HOME {
+        if tab.url() == settings::home() {
             tab.select_address();
         }
     }
@@ -259,7 +259,7 @@ define_class!(
         fn new_tab(&self, _: Option<&AnyObject>) {
             let beside = current(self.mtm());
             let private = beside.as_ref().map_or(false, |b| b.is_private());
-            Browser::open(HOME, private, beside.as_deref(), true);
+            Browser::open(&settings::home(), private, beside.as_deref(), true);
         }
 
         #[unsafe(method(newBrowserWindow:))]

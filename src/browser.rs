@@ -276,7 +276,7 @@ define_class!(
         // The "+" in the tab bar sends this.
         #[unsafe(method(newWindowForTab:))]
         fn new_window_for_tab(&self, _: Option<&AnyObject>) {
-            Browser::open(HOME, self.ivars().private, Some(self), true);
+            Browser::open(&settings::home(), self.ivars().private, Some(self), true);
         }
 
         #[unsafe(method(clearStatus))]
@@ -619,7 +619,8 @@ impl Browser {
         if !started {
             tab.load(url);
         }
-        if front && url == HOME {
+        // Ready for typing, whichever page new tabs show.
+        if front && (url == HOME || url == settings::home()) {
             tab.select_address();
         }
     }

@@ -14,6 +14,7 @@ use crate::{address, app, blocker, downloads, import, pages, passwords, updates}
 
 pub const URL: &str = "ferrite://settings";
 const SAVED: &str = "settings.tsv";
+const GOOGLE: &str = "https://www.google.com/";
 
 thread_local! {
     /// The name of each choice in `url`, and its value in `title`.
@@ -49,8 +50,9 @@ pub fn start() {
     address::set_engine(engine.unwrap_or(0));
 }
 
+/// The page for new tabs and windows. The self-test stays off the internet.
 pub fn home() -> String {
-    get("home").unwrap_or_else(|| HOME.into())
+    get("home").unwrap_or_else(|| if cfg!(feature = "selftest") { HOME } else { GOOGLE }.into())
 }
 
 /// The folder chosen for downloads, unless it has gone.
@@ -79,11 +81,16 @@ pub fn page() -> String {
         .map(|(n, e)| if n == address::engine() { format!("<i>{}</i>", e.0) } else { link("search", n, e.0) })
         .collect();
     let home = home();
-    let home_links = link("home", 0, "Change…") + &if home == HOME { String::new() } else { link("home", 1, "Use start page") };
+    let mut home_links = link("home", 0, "Change…");
+    for (id, page, name) in [(1, HOME, "Use start page"), (2, GOOGLE, "Use Google")] {
+        if home != page {
+            home_links += &link("home", id, name);
+        }
+    }
     let default = is_default_browser();
     let browsing = [
         row("Search engine", "For words typed in the address bar", engines),
-        row("Home page", if home == HOME { "Ferrite's start page" } else { &home }, home_links),
+        row("Home page and new tabs", if home == HOME { "Ferrite's start page" } else { &home }, home_links),
         row("Downloads folder", &downloads::downloads_dir().to_string_lossy(), link("downloads", 0, "Change…")),
         row("Dark mode", state(app::is_dark()), switch(app::is_dark(), "dark")),
         row(
@@ -130,7 +137,8 @@ pub fn act(url: &str, mtm: MainThreadMarker) -> bool {
             set("search", Some(address::ENGINES[n].0));
         }
         ("home", 0) => ask_home(mtm),
-        ("home", _) => set("home", None),
+        ("home", 1) => set("home", Some(HOME)),
+        ("home", _) => set("home", Some(GOOGLE)),
         ("downloads", _) => ask_folder(mtm),
         ("dark", _) => app::toggle_dark(mtm),
         ("default", _) => make_default(),
@@ -150,7 +158,7 @@ pub fn act(url: &str, mtm: MainThreadMarker) -> bool {
 fn ask_home(mtm: MainThreadMarker) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(ns_string!("Which page should be your home page?"));
-    alert.setInformativeText(ns_string!("It opens with ⇧⌘H, and in new windows."));
+    alert.setInformativeText(ns_string!("It opens with ⇧⌘H, and in new tabs and windows."));
     alert.addButtonWithTitle(ns_string!("Save"));
     alert.addButtonWithTitle(ns_string!("Cancel"));
     let field = NSTextField::textFieldWithString(&NSString::from_str(get("home").as_deref().unwrap_or("")), mtm);
