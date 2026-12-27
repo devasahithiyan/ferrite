@@ -3,6 +3,7 @@ name = "ferrite"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.73"
+license = "MIT"
 description = "A small native macOS web browser written in Rust"
 
 [dependencies]

@@ -72,3 +72,7 @@ FERRITE_DATA_DIR=/tmp/ferrite cargo run --features selftest  # the real window
 
 The second one opens the browser, uses it for about half a minute, prints a
 result for each step and quits. Its last step needs an internet connection.
+
+## License
+
+[MIT](LICENSE)
