@@ -18,9 +18,10 @@ There is no JavaScript interface layer and no cross-platform toolkit.
 | `src/import.rs` | Reads bookmarks and passwords from other browsers |
 | `src/updates.rs` | Checks GitHub for a newer version |
 | `src/keychain.rs` | Reads and writes the Keychain |
-| `src/blocker.rs` | The ad blocker's rules, built from `blocklist.txt` |
+| `src/blocker.rs` | Gives each tab its ad-blocking rules, or the short ones in `blocklist.txt` |
 | `src/ui.rs` | The toolbar pieces, floating panels and animations |
 | `src/address.rs` | Decides whether typed text is an address or a search |
+| `src/lists.rs` | Downloads the public ad lists and turns them into rules for WebKit |
 | `src/store.rs` | History, bookmarks and the saved session |
 | `src/pages.rs` | HTML for the home, history, bookmarks and error pages, with `pages.css`, `filter.js` and `filings.js` |
 | `src/scheme.rs` | Serves those pages to WebKit as `ferrite://` addresses |
@@ -80,9 +81,11 @@ suggestions are `ui::Floating` panels, so opening one never moves the page.
   on disk, which happens when the Servo version is open too. Changed titles are
   saved together, a few seconds later.
 - **Open tabs are saved a second after they change**, not only when quitting.
-- **WebKit blocks the ads itself**, from rules it compiles at start. Tabs open
-  once the rules are ready. Your own visits are never blocked, only what a page
-  loads from another company.
+- **WebKit blocks the ads itself**, from rules it has prepared. `lists.rs` starts a
+  second copy of Ferrite with `--update-lists` to download and prepare them, since
+  that takes seconds and about 400 MB. Later starts only look the rules up.
+- **Each tab has its own rules.** `blocker::follow` gives them out as a page is
+  about to load, so allowing ads on a site needs nothing prepared again.
 - **Files are replaced, not edited.** Each save writes a temporary file and
   renames it, so a crash can't leave half a file.
 - **Private tabs share a WebKit configuration** within their window, which gives

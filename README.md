@@ -14,8 +14,8 @@ See [how it compares with Chrome](docs/chrome-comparison.md) and
 
 ## Build and run
 
-You need macOS 14 or later, Xcode or its command line tools, and Rust 1.73 or
-later.
+You need macOS 14 or later, Xcode or its command line tools, and Rust through
+rustup, which fetches the version in `rust-toolchain.toml`.
 
 ```sh
 ./bundle.sh          # builds Ferrite.app
@@ -41,7 +41,7 @@ and bookmarks.
 
 - Tabs, including reopening closed tabs and restoring tabs at the next start,
   even after a crash
-- Ads and trackers from about 140 companies blocked, with a switch for each site
+- Ads and trackers blocked with EasyList and EasyPrivacy, with a switch for each site
 - One bar for addresses and searches (Google, DuckDuckGo, Bing or Brave), with suggestions from your
   bookmarks and history
 - Dark by default, websites included. **View > Dark Mode** switches it off
@@ -80,11 +80,23 @@ and bookmarks.
 
 ## Ad blocking
 
-**View > Block Ads** turns it on or off everywhere. If a site misbehaves, use
-**View > Allow Ads on This Site**. The list is `src/blocklist.txt`, one server per
-line. It's short and written for Ferrite, so it catches the big ad networks but
-less than uBlock Origin does. It doesn't stop video ads on YouTube or ads a site
-serves itself, and some blocked ads leave an empty box.
+Ferrite blocks ads and trackers with [EasyList and EasyPrivacy](https://easylist.to),
+about 142,000 rules, and hides most of the empty boxes ads leave. It's on from the
+start. **View > Block Ads** turns it off everywhere. If a site misbehaves, use
+**View > Allow Ads on This Site**.
+
+Ferrite downloads the lists from easylist.to at its first start and then once a
+day while blocking is on. That shows the site your internet address, but nothing
+about the pages you visit. Settings shows when they were last checked. Until the
+first download is ready, a short list in `src/blocklist.txt` is used.
+
+On YouTube, Ferrite mutes video ads and presses Skip as soon as it appears, but
+ads without a Skip button still play, silently. YouTube changes often, so this may
+stop working.
+
+The lists aren't part of this repository. Their authors license them under GPL 3
+or later and CC BY-SA 3.0. [adblock-rust](https://github.com/brave/adblock-rust),
+by Brave under MPL 2.0, turns them into rules, and WebKit does the blocking.
 
 ## Saved passwords
 

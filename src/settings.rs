@@ -10,7 +10,7 @@ use objc2_foundation::*;
 
 use crate::browser::HOME;
 use crate::store::{self, Entry, Store};
-use crate::{address, app, blocker, downloads, import, pages, passwords, updates};
+use crate::{address, app, blocker, downloads, import, lists, pages, passwords, updates};
 
 pub const URL: &str = "ferrite://settings";
 const SAVED: &str = "settings.tsv";
@@ -101,6 +101,7 @@ pub fn page() -> String {
     ];
     let privacy = [
         row("Block ads", state(blocker::is_on()), switch(blocker::is_on(), "ads")),
+        row("Ad lists", &lists::summary(), link("lists", 0, "Update now")),
         row("Saved passwords", "Kept in your Mac's Keychain", format!("<a href='{}'>Show</a>", passwords::URL)),
         row("History and website data", "Signs you out of websites", link("clear", 0, "Clear…")),
     ];
@@ -142,7 +143,8 @@ pub fn act(url: &str, mtm: MainThreadMarker) -> bool {
         ("downloads", _) => ask_folder(mtm),
         ("dark", _) => app::toggle_dark(mtm),
         ("default", _) => make_default(),
-        ("ads", _) => blocker::toggle(mtm, || app::refresh(URL)),
+        ("ads", _) => blocker::toggle(),
+        ("lists", _) => lists::update(true, mtm),
         ("clear", _) => app::clear_data(mtm),
         ("import", 0) => import::chrome_bookmarks(),
         ("import", 1) => import::bookmarks_file(mtm),

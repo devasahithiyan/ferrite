@@ -27,6 +27,7 @@ const LOGIN: &str = "<title>Sign in</title><form method=post action=/welcome><in
 /// Each field is inside its own web component, as on Reddit.
 const PARTS: &str = "<title>Parts</title><x-f></x-f><x-f></x-f><script>document.querySelectorAll('x-f').forEach((e, n) => e.attachShadow({mode: 'open'}).innerHTML = n ? '<input type=password>' : '<input autocomplete=username>'); const part = n => document.querySelectorAll('x-f')[n].shadowRoot.querySelector('input')</script>";
 
+const LISTED: &str = "<title>clean</title><p class=promo>Buy</p><script>if(getComputedStyle(document.querySelector('.promo')).display!='none')document.title='promo';for(const s of ['ad','track'])document.write('<script src=http://localhost:'+location.port+'/'+s+'.js><\\/script>')</script>";
 const ADS: &str = "<title>clean</title><script>document.write('<script src=http://localhost:' + location.port + '/ad.js><\\/script>')</script>";
 
 fn serve(listener: TcpListener) {
@@ -65,6 +66,9 @@ fn serve(listener: TcpListener) {
                 "/framed" => ("", "<title>Framed</title><iframe src=/login></iframe>"),
                 "/welcome" => ("", "<title>Welcome</title><h1>You're signed in</h1>"),
                 "/later" => ("", "<title>Later</title><h1>Opened later</h1>"),
+                "/easylist.txt" => ("Content-Type: text/plain\r\n", "[Adblock Plus 2.0]\n/ad.js$third-party\n127.0.0.1##.promo\n"),
+                "/easyprivacy.txt" => ("Content-Type: text/plain\r\n", "[Adblock Plus 2.0]\n/track.js$third-party\n"),
+                "/listed" => ("", LISTED),
                 "/secret" => ("", "<title>Secret</title><h1>Private visit</h1>"),
                 "/embed" => ("", EMBED),
                 "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "hello"),
@@ -281,6 +285,15 @@ fn steps(site: String) -> Vec<Step> {
         s("  ad loads", || now().title() == "AD" && status("Allowing ads on 127.0.0.1")),
         s("block them again", || menu(sel!(toggleAdsHere:))),
         s("  ad is gone", || now().title() == "clean"),
+        s("get the public lists", || { crate::lists::update(true, mtm()); true }),
+        s("  are prepared", || status("up to date")),
+        s("page with ads the lists know", go("listed")),
+        s("  has none", || at_page("listed") && now().title() == "clean"),
+        s("allow ads here", || menu(sel!(toggleAdsHere:))),
+        s("  all of them are back", || now().title() == "promo+AD" || now().title() == "AD"),
+        s("block them again", || menu(sel!(toggleAdsHere:))),
+        s("  none again", || now().title() == "clean"),
+        s("  settings say so", || crate::lists::summary().starts_with("EasyList and EasyPrivacy, ")),
         s("open a page", go("crash")),
         s("  arrives", || now().title() == "Before"),
         s("crash it", crash),
@@ -518,6 +531,8 @@ pub fn start() {
     std::env::var("FERRITE_DATA_DIR").expect("set FERRITE_DATA_DIR for the self-test");
     std::fs::create_dir_all(downloads_dir()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // SAFETY: nothing else runs yet that reads the environment.
+    std::env::set_var("FERRITE_LISTS", format!("http://{}/", listener.local_addr().unwrap()));
     SITE.with(|s| s.set(listener.local_addr().unwrap().port()));
     let mut steps = steps(format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port()));
     // FERRITE_PART=passwords runs only those checks, and =rest all the others.

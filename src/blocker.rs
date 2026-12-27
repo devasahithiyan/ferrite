@@ -1,16 +1,18 @@
 //! The ad blocker. WebKit does the blocking inside its own processes, from a
-//! list of rules built here, so Ferrite never sees what a page requests.
+//! list of rules, so Ferrite never sees what a page requests. The rules come from
+//! public lists (see `lists.rs`), or from a short one here until those are ready.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, Message};
+use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_foundation::*;
 use objc2_web_kit::*;
 
 use crate::store::{self, Entry, Store};
-use crate::app;
+use crate::{lists, passwords};
 
 /// Companies whose servers exist to show ads or follow people between sites,
 /// one per line. Written for Ferrite, not copied from a published list.
@@ -31,10 +33,14 @@ const HIDDEN: [(&str, &str); 3] = [
     (r#""*google.com","*google.co.in","*google.co.uk""#, "#tads, #tadsb, #bottomads"),
 ];
 
+/// The name of the rules from `extra`.
+pub const EXTRA: &str = "extra";
 const ALLOWED: &str = "ads-allowed.tsv";
 
 thread_local! {
-    static RULES: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
+    static RULES: RefCell<Vec<Retained<WKContentRuleList>>> = const { RefCell::new(Vec::new()) };
+    /// Goes up when `RULES` changes, so that tabs know to take the new ones.
+    static EDITION: Cell<u32> = const { Cell::new(1) };
     /// Sites the user allows ads on. A time of 0 marks one from a private
     /// window, which is never saved.
     static SITES: RefCell<Vec<Entry>> = RefCell::new(store::read(&Store::default_dir().join(ALLOWED)));
@@ -49,9 +55,9 @@ pub fn is_on() -> bool {
     !NSUserDefaults::standardUserDefaults().boolForKey(off_key())
 }
 
-pub fn toggle(mtm: MainThreadMarker, then: impl Fn() + 'static) {
+/// Works at once, for pages loaded from now on.
+pub fn toggle() {
     NSUserDefaults::standardUserDefaults().setBool_forKey(is_on(), off_key());
-    update(mtm, then);
 }
 
 /// The site an address belongs to, in the form the rules use.
@@ -68,7 +74,7 @@ pub fn is_allowed(site: &str) -> bool {
     SITES.with(|s| s.borrow().iter().any(|e| e.url == site))
 }
 
-pub fn toggle_site(site: &str, private: bool, mtm: MainThreadMarker, then: impl Fn() + 'static) {
+pub fn toggle_site(site: &str, private: bool) {
     let saved: Vec<Entry> = SITES.with(|s| {
         let mut sites = s.borrow_mut();
         let before = sites.len();
@@ -81,53 +87,92 @@ pub fn toggle_site(site: &str, private: bool, mtm: MainThreadMarker, then: impl 
     if let Err(e) = store::write(&Store::default_dir().join(ALLOWED), &saved) {
         eprintln!("ferrite: cannot save {ALLOWED}: {e}");
     }
-    update(mtm, then);
 }
 
-/// Prepares the rules and gives them to every open tab, then calls `then`,
-/// even if something went wrong.
-pub fn update(mtm: MainThreadMarker, then: impl Fn() + 'static) {
-    let use_rules = move |rules: Option<Retained<WKContentRuleList>>| {
-        RULES.with(|r| r.replace(rules));
-        for tab in app::tabs() {
-            attach(&tab.scripts());
+/// Where WebKit keeps the rules it has prepared.
+pub fn rule_store(mtm: MainThreadMarker) -> Option<Retained<WKContentRuleListStore>> {
+    let folder = Store::default_dir().join("rules");
+    if let Err(e) = std::fs::create_dir_all(&folder) {
+        eprintln!("ferrite: cannot make {}: {e}", folder.display());
+    }
+    let folder = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
+    unsafe { WKContentRuleListStore::storeWithURL(Some(&folder), mtm) }
+}
+
+/// Finds the rules made from the public lists, or else makes the short built-in
+/// ones. Then calls `then`, even if something went wrong.
+pub fn prepare(mtm: MainThreadMarker, then: impl Fn() + 'static) {
+    let Some(store) = rule_store(mtm) else { return then() };
+    find(store, lists::names().collect(), Vec::new(), Rc::new(then));
+}
+
+fn find(store: Retained<WKContentRuleListStore>, mut names: Vec<&'static str>, found: Vec<Retained<WKContentRuleList>>, then: Rc<dyn Fn()>) {
+    let Some(name) = names.pop() else { return use_rules(found, &*then) };
+    let place = store.clone();
+    // SAFETY: WebKit calls the blocks on the main thread with a valid object or null.
+    let done = RcBlock::new(move |rules: *mut WKContentRuleList, _: *mut NSError| match unsafe { rules.as_ref() } {
+        Some(rules) => {
+            let mut found = found.clone();
+            found.push(rules.retain());
+            find(place.clone(), names.clone(), found, then.clone());
         }
-        then();
-    };
-    // SAFETY: WebKit calls the block on the main thread.
-    let store = unsafe { WKContentRuleListStore::defaultStore(mtm) };
-    let Some(store) = store.filter(|_| is_on()) else { return use_rules(None) };
-    let rules = SITES.with(|s| rules(s.borrow().iter().map(|e| e.url.as_str())));
+        None => use_short_list(&place, then.clone()),
+    });
+    unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(name)), Some(&done)) };
+}
+
+fn use_short_list(store: &WKContentRuleListStore, then: Rc<dyn Fn()>) {
     let done = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
         // SAFETY: WebKit passes one valid object or the other.
         let (rules, error) = unsafe { (rules.as_ref(), error.as_ref()) };
         if let Some(error) = error {
             eprintln!("ferrite: ad blocking is off: {}", error.localizedDescription());
         }
-        use_rules(rules.map(|r| r.retain()));
+        use_rules(rules.map(|r| r.retain()).into_iter().collect(), &*then);
     });
     unsafe {
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-            Some(ns_string!("ads")),
-            Some(&NSString::from_str(&rules)),
+            Some(ns_string!("short")),
+            Some(&NSString::from_str(&short())),
             Some(&done),
         );
     }
 }
 
-/// Makes a tab follow the current rules.
-pub fn attach(scripts: &WKUserContentController) {
+fn use_rules(rules: Vec<Retained<WKContentRuleList>>, then: &dyn Fn()) {
+    RULES.with(|r| r.replace(rules));
+    EDITION.with(|e| e.set(e.get() + 1));
+    then();
+}
+
+/// Gives a tab the right rules for the page it's about to load. `has` remembers
+/// what the tab was given last.
+pub fn follow(scripts: &WKUserContentController, url: &str, has: &Cell<u32>, mtm: MainThreadMarker) {
+    let block = is_on() && !site(url).map_or(false, |s| is_allowed(&s));
+    let wants = EDITION.with(|e| e.get()) * 2 + u32::from(block);
+    if has.replace(wants) == wants {
+        return;
+    }
     unsafe {
         scripts.removeAllContentRuleLists();
-        if let Some(rules) = RULES.with(|r| r.borrow().clone()) {
-            scripts.addContentRuleList(&rules);
+        scripts.removeAllUserScripts();
+        passwords::add_script(scripts, mtm);
+        if block {
+            RULES.with(|r| r.borrow().iter().for_each(|rules| scripts.addContentRuleList(rules)));
+            let youtube = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                ns_string!(include_str!("youtube.js")),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            );
+            scripts.addUserScript(&youtube);
         }
     }
 }
 
-/// WebKit's rule format. Pages you visit are never blocked, only what they load
-/// from somebody else.
-fn rules<'a>(allowed: impl Iterator<Item = &'a str>) -> String {
+/// The short list, in WebKit's rule format. Pages you visit are never blocked,
+/// only what they load from somebody else.
+fn short() -> String {
     let block = |filter: &str| {
         format!(r#"{{"trigger":{{"url-filter":"{filter}","load-type":["third-party"]}},"action":{{"type":"block"}}}}"#)
     };
@@ -135,20 +180,20 @@ fn rules<'a>(allowed: impl Iterator<Item = &'a str>) -> String {
         .map(|s| block(&format!(r"^[^:]+://+([^:/]+\\.)?{}[:/]", s.replace('.', r"\\."))))
         .chain(PATHS.iter().map(|p| block(p)))
         .collect();
-    for (domains, selector) in HIDDEN {
-        let only = if domains.is_empty() { String::new() } else { format!(r#","if-domain":[{domains}]"#) };
-        all.push(format!(
-            r#"{{"trigger":{{"url-filter":".*"{only}}},"action":{{"type":"css-display-none","selector":"{selector}"}}}}"#
-        ));
-    }
-    let allowed: Vec<String> = allowed.map(|s| format!(r#""*{s}""#)).collect();
-    if !allowed.is_empty() {
-        all.push(format!(
-            r#"{{"trigger":{{"url-filter":".*","if-domain":[{}]}},"action":{{"type":"ignore-previous-rules"}}}}"#,
-            allowed.join(",")
-        ));
-    }
+    all.extend(hidden());
     format!("[{}]", all.join(","))
+}
+
+/// Used along with the public lists.
+pub fn extra() -> String {
+    format!("[{}]", hidden().collect::<Vec<_>>().join(","))
+}
+
+fn hidden() -> impl Iterator<Item = String> {
+    HIDDEN.iter().map(|(domains, selector)| {
+        let only = if domains.is_empty() { String::new() } else { format!(r#","if-domain":[{domains}]"#) };
+        format!(r#"{{"trigger":{{"url-filter":".*"{only}}},"action":{{"type":"css-display-none","selector":"{selector}"}}}}"#)
+    })
 }
 
 fn servers() -> impl Iterator<Item = &'static str> {
@@ -177,11 +222,5 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), count, "listed twice");
-    }
-
-    #[test]
-    fn allowed_sites_come_last() {
-        assert!(!rules([].into_iter()).contains("ignore-previous-rules"));
-        assert!(rules(["a.com"].into_iter()).ends_with(r#""if-domain":["*a.com"]},"action":{"type":"ignore-previous-rules"}}]"#));
     }
 }

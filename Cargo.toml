@@ -1,12 +1,14 @@
 [package]
 name = "ferrite"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
-rust-version = "1.73"
+rust-version = "1.99"
 license = "MIT"
 description = "A small native macOS web browser written in Rust"
 
 [dependencies]
+# Brave's ad blocker, used only to turn filter lists into rules for WebKit.
+adblock = { version = "0.14", default-features = false, features = ["content-blocking", "css-validation", "embedded-domain-resolver", "full-regex-handling", "single-thread"] }
 objc2 = "0.6"
 block2 = "0.6"
 objc2-core-graphics = "0.3"
@@ -14,6 +16,7 @@ objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
 objc2-quartz-core = "0.3"
 objc2-web-kit = "0.3"
+serde_json = "1"
 
 [profile.release]
 strip = true

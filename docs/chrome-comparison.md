@@ -21,14 +21,14 @@ WebKit, which comes with macOS and also powers Safari. So:
 | | Ferrite | Chrome |
 | --- | --- | --- |
 | Engine | WebKit, from macOS | Blink and V8, included |
-| Size on the Mac it was built on | about 1 MB | about 1.5 GB |
-| Own code | about 5,600 lines of Rust | millions of lines, mostly C++ |
+| Size on the Mac it was built on | about 3.5 MB | about 1.5 GB |
+| Own code | about 5,900 lines of Rust | millions of lines, mostly C++ |
 | Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
 | Updates | tells you, then rebuild it yourself | automatic |
 | Tabs, bookmarks, history, find, zoom | yes | yes |
 | Private windows | yes | yes |
 | Downloads | list with progress and cancel, no pause | full manager |
-| Ad blocking | built in, short list | needs an extension |
+| Ad blocking | built in, with EasyList and EasyPrivacy | needs an extension |
 | Restore tabs | always | optional |
 | Tab groups, pinned tabs, tab search | no | yes |
 | Address bar suggestions | from bookmarks and history | also from the web |
@@ -46,7 +46,7 @@ WebKit, which comes with macOS and also powers Safari. So:
 | Developer tools | WebKit's Web Inspector | Chrome DevTools |
 | WebUSB, Web Bluetooth, Web Serial | no | yes |
 | Username and password pop-ups (HTTP authentication) | no | yes |
-| Usage reports | none, only a daily version check | optional, sent to Google |
+| Usage reports | none, only daily checks for a new version and ad lists | optional, sent to Google |
 
 The sizes aren't like for like: Ferrite is small because the engine is already
 part of macOS.
@@ -66,7 +66,9 @@ shows, for the app and everything it starts.
 
 So Ferrite uses less memory, and is about level on opening and loading. Part of
 the difference is that it blocks ads. Memory for ten websites varies a good deal
-from run to run. How fast a website itself runs is up to WebKit, not Ferrite.
+from run to run. These figures are from before
+the larger ad lists in 0.3.0, which cut the memory for one ad-heavy news site by
+about 30%. How fast a website itself runs is up to WebKit, not Ferrite.
 
 ## Security
 

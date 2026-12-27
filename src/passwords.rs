@@ -91,8 +91,8 @@ fn world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
     unsafe { WKContentWorld::worldWithName(ns_string!("Ferrite passwords"), mtm) }
 }
 
-/// Starts watching for sign-in forms in every tab made with this configuration.
-pub fn watch(scripts: &WKUserContentController, mtm: MainThreadMarker) {
+/// Puts the script that finds sign-in forms in a tab's pages.
+pub fn add_script(scripts: &WKUserContentController, mtm: MainThreadMarker) {
     unsafe {
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
@@ -102,11 +102,15 @@ pub fn watch(scripts: &WKUserContentController, mtm: MainThreadMarker) {
             &world(mtm),
         );
         scripts.addUserScript(&script);
-        LISTENER.with(|l| {
-            let listener = ProtocolObject::from_ref(&**l);
-            scripts.addScriptMessageHandler_contentWorld_name(listener, &world(mtm), ns_string!("passwords"));
-        });
     }
+}
+
+/// Starts listening to that script. Once for each tab.
+pub fn listen(scripts: &WKUserContentController, mtm: MainThreadMarker) {
+    LISTENER.with(|l| unsafe {
+        let listener = ProtocolObject::from_ref(&**l);
+        scripts.addScriptMessageHandler_contentWorld_name(listener, &world(mtm), ns_string!("passwords"));
+    });
 }
 
 /// The host, with a port if it's unusual. None if the connection isn't

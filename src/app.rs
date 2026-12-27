@@ -12,7 +12,7 @@ use objc2_web_kit::WKWebsiteDataStore;
 
 use crate::browser::{self, Browser, HOME};
 use crate::store::{self, Entry, Store};
-use crate::{blocker, downloads, passwords, settings, updates};
+use crate::{blocker, downloads, lists, passwords, settings, updates};
 
 // All UI code runs on the main thread, so its state can live there.
 thread_local! {
@@ -194,7 +194,10 @@ define_class!(
             settings::start();
             // The ad blocker comes first, so it covers the first page too.
             let mtm = self.mtm();
-            blocker::update(mtm, move || open_first_tabs(mtm));
+            blocker::prepare(mtm, move || {
+                open_first_tabs(mtm);
+                lists::start(mtm);
+            });
         }
 
         // Links clicked in other apps, if Ferrite is the default browser.
@@ -308,25 +311,22 @@ define_class!(
 
         #[unsafe(method(toggleBlocker:))]
         fn toggle_blocker(&self, _: Option<&AnyObject>) {
-            let tab = current(self.mtm());
-            blocker::toggle(self.mtm(), move || {
-                if let Some(tab) = &tab {
-                    tab.reload();
-                    refresh(settings::URL);
-                    tab.say(if blocker::is_on() { "Blocking ads." } else { "Ad blocking is off." });
-                }
-            });
+            blocker::toggle();
+            refresh(settings::URL);
+            if let Some(tab) = current(self.mtm()) {
+                tab.reload();
+                tab.say(if blocker::is_on() { "Blocking ads." } else { "Ad blocking is off." });
+            }
         }
 
         #[unsafe(method(toggleAdsHere:))]
         fn toggle_ads_here(&self, _: Option<&AnyObject>) {
             let Some(tab) = current(self.mtm()) else { return };
             let Some(site) = blocker::site(&tab.url()) else { return };
-            blocker::toggle_site(&site.clone(), tab.is_private(), self.mtm(), move || {
-                tab.reload();
-                let allowed = blocker::is_allowed(&site);
-                tab.say(&format!("{} ads on {site}.", if allowed { "Allowing" } else { "Blocking" }));
-            });
+            blocker::toggle_site(&site, tab.is_private());
+            tab.reload();
+            let allowed = blocker::is_allowed(&site);
+            tab.say(&format!("{} ads on {site}.", if allowed { "Allowing" } else { "Blocking" }));
         }
 
         // Called for each of this object's menu items as its menu opens.

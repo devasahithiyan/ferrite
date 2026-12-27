@@ -56,6 +56,8 @@ pub struct Ivars {
     last_url: RefCell<String>,
     /// A page from the last session that hasn't been looked at yet.
     waiting: RefCell<Option<store::Entry>>,
+    /// Which ad-blocking rules this tab has; see `blocker::follow`.
+    rules: Cell<u32>,
 }
 
 define_class!(
@@ -787,6 +789,9 @@ impl Browser {
         if unsafe { action.shouldPerformDownload() } {
             return WKNavigationActionPolicy::Download;
         }
+        if main_frame && unsafe { action.targetFrame() }.is_some() {
+            blocker::follow(&self.scripts(), &text, &self.ivars().rules, self.mtm());
+        }
         let command = unsafe { action.modifierFlags() }.contains(NSEventModifierFlags::Command);
         let middle = unsafe { action.buttonNumber() } == 2;
         if clicked && (command || middle) {
@@ -1097,8 +1102,6 @@ pub fn new_configuration(private: bool, mtm: MainThreadMarker) -> Retained<WKWeb
         config.setApplicationNameForUserAgent(Some(ns_string!("Version/27.2 Safari/605.1.15")));
         let handler = scheme::Pages::new(mtm);
         config.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), ns_string!("ferrite"));
-        blocker::attach(&config.userContentController());
-        passwords::watch(&config.userContentController(), mtm);
         let prefs = config.preferences();
         prefs.setElementFullscreenEnabled(true);
         // Blocks pop-ups that aren't the result of a click.
@@ -1115,6 +1118,11 @@ pub fn new_configuration(private: bool, mtm: MainThreadMarker) -> Retained<WKWeb
 pub fn new_web(config: &WKWebViewConfiguration, url: Option<&str>, mtm: MainThreadMarker) -> (Retained<WKWebView>, bool) {
     let frame = rect(0.0, 0.0, 1180.0, 800.0);
     unsafe {
+        // Of its own, so that ads can be allowed in one tab and not another.
+        let scripts = WKUserContentController::new(mtm);
+        passwords::listen(&scripts, mtm);
+        blocker::follow(&scripts, url.unwrap_or_default(), &Cell::new(0), mtm);
+        config.setUserContentController(&scripts);
         let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, config);
         web.setAllowsBackForwardNavigationGestures(true);
         web.setAllowsMagnification(true);
@@ -1223,6 +1231,7 @@ fn build_views(web: Retained<WKWebView>, private: bool, mtm: MainThreadMarker) -
         needs_reload: Cell::new(false),
         last_url: RefCell::new(String::new()),
         waiting: RefCell::new(None),
+        rules: Cell::new(0),
     }
 }
 
