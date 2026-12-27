@@ -6,7 +6,7 @@ use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly}
 use objc2_foundation::*;
 use objc2_web_kit::*;
 
-use crate::{app, downloads, pages, passwords};
+use crate::{app, downloads, pages, passwords, settings};
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements and Pages has no Drop.
@@ -36,6 +36,7 @@ define_class!(
                     .and_then(|u| u.host())
                     .and_then(|h| match h.to_string().as_str() {
                         "downloads" => Some(downloads::page(private)),
+                        "settings" => Some(settings::page()),
                         "passwords" => Some(passwords::page()),
                         name => app::with_store(|s| pages::internal(name, s, private)),
                     });

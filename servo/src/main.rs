@@ -2,6 +2,7 @@
 //! native window, which macOS groups into tabs.
 
 #[path = "../../src/address.rs"]
+#[allow(dead_code)]
 mod address;
 mod bar;
 mod browser;

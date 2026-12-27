@@ -16,7 +16,7 @@ use objc2_foundation::*;
 use objc2_web_kit::*;
 
 use crate::ui::{self, rect, Capsule, Choice, Floating, From, Icon, Suggestions, PLACE};
-use crate::{address, app, blocker, downloads, pages, passwords, scheme, store};
+use crate::{address, app, blocker, downloads, pages, passwords, scheme, settings, store};
 
 #[cfg(feature = "selftest")]
 #[path = "selftest.rs"]
@@ -53,6 +53,7 @@ pub struct Ivars {
     /// When the page last crashed, and whether it still needs reloading.
     crashed: Cell<Option<Instant>>,
     needs_reload: Cell<bool>,
+    last_url: RefCell<String>,
 }
 
 define_class!(
@@ -127,7 +128,7 @@ define_class!(
 
         #[unsafe(method(goHome:))]
         fn go_home(&self, _: Option<&AnyObject>) {
-            self.load(HOME);
+            self.load(&settings::home());
         }
 
         #[unsafe(method(showHistory:))]
@@ -187,6 +188,50 @@ define_class!(
         #[unsafe(method(findPrevious:))]
         fn find_previous(&self, _: Option<&AnyObject>) {
             self.find(true);
+        }
+
+        #[unsafe(method(printPage:))]
+        fn print_page(&self, _: Option<&AnyObject>) {
+            self.print();
+        }
+
+        #[unsafe(method(savePageAsPDF:))]
+        fn save_page(&self, _: Option<&AnyObject>) {
+            let panel = NSSavePanel::savePanel(self.mtm());
+            let title = self.title().replace(['/', ':'], "-");
+            let title = if title.is_empty() { "Page".to_string() } else { title };
+            panel.setNameFieldStringValue(&NSString::from_str(&format!("{title}.pdf")));
+            if panel.runModal() == NSModalResponseOK {
+                if let Some(path) = panel.URL().and_then(|u| u.path()) {
+                    self.save_pdf(std::path::Path::new(&path.to_string()));
+                }
+            }
+        }
+
+        #[unsafe(method(pdfSaved:success:context:))]
+        fn pdf_saved(&self, _: &NSPrintOperation, ok: Bool, _: *mut c_void) {
+            // WebKit prints on a thread of its own, and calls this there.
+            let ok = NSNumber::new_bool(ok.as_bool());
+            unsafe {
+                let _: () = msg_send![
+                    self,
+                    performSelectorOnMainThread: sel!(tellPDFSaved:),
+                    withObject: &*ok,
+                    waitUntilDone: false
+                ];
+            }
+        }
+
+        #[unsafe(method(tellPDFSaved:))]
+        fn tell_pdf_saved(&self, ok: &NSNumber) {
+            self.say(if ok.boolValue() { "PDF saved." } else { "The PDF couldn't be saved." });
+        }
+
+        // WebKit asks for this when a page's own script prints.
+        #[unsafe(method(_webView:printFrame:pdfFirstPageSize:completionHandler:))]
+        fn script_print(&self, _w: &WKWebView, _f: &AnyObject, _size: NSSize, done: &DynBlock<dyn Fn()>) {
+            self.print();
+            done.call(());
         }
 
         #[unsafe(method(acceptPassword:))]
@@ -668,7 +713,7 @@ impl Browser {
             "http" | "https" | "file" => {}
             "about" | "data" | "blob" | "javascript" => return WKNavigationActionPolicy::Allow,
             // Built-in pages show history, so websites may not embed them.
-            "ferrite" if main_frame && (downloads::act(&text) || passwords::act(&text, self.mtm())) => return WKNavigationActionPolicy::Cancel,
+            "ferrite" if main_frame && self.run_command(&text) => return WKNavigationActionPolicy::Cancel,
             "ferrite" if main_frame => return WKNavigationActionPolicy::Allow,
             "mailto" | "tel" | "facetime" | "sms" if clicked => {
                 NSWorkspace::sharedWorkspace().openURL(&url);
@@ -778,7 +823,7 @@ impl Browser {
         let mut choices = vec![Choice {
             symbol: if search { "magnifyingglass" } else { "globe" },
             title: typed.trim().to_string(),
-            detail: if search { format!("Search {}", address::SEARCH_NAME) } else { "Open address".into() },
+            detail: if search { format!("Search {}", address::search_name()) } else { "Open address".into() },
             url: url.clone(),
         }];
         let same = |a: &str| store::bare(a).trim_end_matches('/') == store::bare(&url).trim_end_matches('/');
@@ -865,6 +910,46 @@ impl Browser {
         }
     }
 
+    /// Follows a link that does something, if it's one of Ferrite's own.
+    fn run_command(&self, url: &str) -> bool {
+        downloads::act(url) || passwords::act(url, self.mtm()) || settings::act(url, self.mtm())
+    }
+
+    /// The panel that this opens can also save a PDF.
+    fn print(&self) {
+        let web = &self.ivars().web;
+        unsafe {
+            let job = web.printOperationWithPrintInfo(&NSPrintInfo::sharedPrintInfo());
+            // WebKit leaves this view without a size, and then prints nothing.
+            if let Some(view) = job.view() {
+                view.setFrame(web.bounds());
+            }
+            job.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&self.ivars().window, None, None, ptr::null_mut());
+        }
+    }
+
+    fn save_pdf(&self, path: &std::path::Path) {
+        let web = &self.ivars().web;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        unsafe {
+            let info = NSPrintInfo::sharedPrintInfo().copy();
+            info.setJobDisposition(NSPrintSaveJob);
+            info.dictionary().setObject_forKey(&url, ProtocolObject::from_ref(NSPrintJobSavingURL));
+            let job = web.printOperationWithPrintInfo(&info);
+            job.setShowsPrintPanel(false);
+            job.setShowsProgressPanel(false);
+            if let Some(view) = job.view() {
+                view.setFrame(web.bounds());
+            }
+            job.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
+                &self.ivars().window,
+                Some(self),
+                Some(sel!(pdfSaved:success:context:)),
+                ptr::null_mut(),
+            );
+        }
+    }
+
     pub fn passwords(&self) -> &passwords::Panel {
         &self.ivars().passwords
     }
@@ -909,10 +994,12 @@ impl Browser {
     }
 
     pub fn url(&self) -> String {
-        unsafe { self.ivars().web.URL() }
-            .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
-            .unwrap_or_default()
+        let last = &self.ivars().last_url;
+        // WebKit forgets the address when a page crashes. The tab shouldn't.
+        if let Some(url) = unsafe { self.ivars().web.URL() }.and_then(|u| u.absoluteString()) {
+            last.replace(url.to_string());
+        }
+        last.borrow().clone()
     }
 
     fn title(&self) -> String {
@@ -1050,6 +1137,7 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
         showing_error: Cell::new(false),
         crashed: Cell::new(None),
         needs_reload: Cell::new(false),
+        last_url: RefCell::new(String::new()),
     }
 }
 

@@ -1,9 +1,32 @@
 //! Turns what the user typed in the address bar into a URL to load.
 
+use std::cell::Cell;
+
+/// Search engines to choose from, the default first. `%s` stands for the query.
+pub const ENGINES: [(&str, &str); 4] = [
+    ("Google", "https://www.google.com/search?q=%s"),
+    ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+    ("Bing", "https://www.bing.com/search?q=%s"),
+    ("Brave", "https://search.brave.com/search?q=%s"),
+];
+
+thread_local! {
+    static ENGINE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Which of `ENGINES` is in use.
+pub fn engine() -> usize {
+    ENGINE.with(Cell::get)
+}
+
+pub fn set_engine(n: usize) {
+    ENGINE.with(|e| e.set(n));
+}
+
 /// The name shown in address suggestions.
-pub const SEARCH_NAME: &str = "Google";
-/// `%s` is replaced with the encoded query. Change this to use another engine.
-pub const SEARCH: &str = "https://www.google.com/search?q=%s";
+pub fn search_name() -> &'static str {
+    ENGINES[engine()].0
+}
 
 pub fn resolve(input: &str) -> Option<String> {
     let text = input.trim();
@@ -30,7 +53,7 @@ pub fn resolve(input: &str) -> Option<String> {
 }
 
 pub fn search(text: &str) -> String {
-    SEARCH.replace("%s", &encode(text.trim(), b""))
+    ENGINES[engine()].1.replace("%s", &encode(text.trim(), b""))
 }
 
 enum Host {

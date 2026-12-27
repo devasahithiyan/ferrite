@@ -717,9 +717,10 @@ pub fn library_item(mtm: MainThreadMarker) -> Retained<NSToolbarItem> {
         ("Downloads", sel!(openDownloads:)),
         ("Passwords", sel!(openPasswords:)),
         ("Allow Ads on This Site", sel!(toggleAdsHere:)),
+        ("Print…", sel!(printPage:)),
         ("Find on Page…", sel!(showFind:)),
         ("New Private Window", sel!(newPrivateWindow:)),
-        ("Clear Browsing Data…", sel!(clearBrowsingData:)),
+        ("Settings", sel!(openSettings:)),
     ] {
         // SAFETY: each action takes one sender argument.
         unsafe { menu.addItemWithTitle_action_keyEquivalent(&NSString::from_str(name), Some(action), ns_string!("")) };

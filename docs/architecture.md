@@ -14,6 +14,9 @@ There is no JavaScript interface layer and no cross-platform toolkit.
 | `src/browser.rs` | One tab: toolbar, page, dialogs |
 | `src/downloads.rs` | Saving files, and the downloads page |
 | `src/passwords.rs` | Offering to save and fill in passwords, and the passwords page. `passwords.js` watches the forms |
+| `src/settings.rs` | Your choices, and the settings page |
+| `src/import.rs` | Reads bookmarks and passwords from other browsers |
+| `src/updates.rs` | Checks GitHub for a newer version |
 | `src/keychain.rs` | Reads and writes the Keychain |
 | `src/blocker.rs` | The ad blocker's rules, built from `blocklist.txt` |
 | `src/ui.rs` | The toolbar pieces, floating panels and animations |
@@ -64,7 +67,9 @@ suggestions are `ui::Floating` panels, so opening one never moves the page.
   not the page. A password is sent only after a click in Ferrite's own window, and
   the script checks the host again first, in case the frame has moved. The
   passwords page never contains one.
-- **Links on the downloads and passwords pages carry a key** that changes at every start, so a
+- **Printing finishes on another thread.** WebKit calls `pdfSaved` there, so it
+  goes back to the main thread before touching the window.
+- **Links on the downloads, passwords and settings pages carry a key** that changes at every start, so a
   website can't make one that opens a file or deletes a password.
 - **Open tabs are saved a second after they change**, not only when quitting.
 - **WebKit blocks the ads itself**, from rules it compiles at start. Tabs open

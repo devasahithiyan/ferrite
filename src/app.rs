@@ -12,7 +12,7 @@ use objc2_web_kit::WKWebsiteDataStore;
 
 use crate::browser::{Browser, HOME};
 use crate::store::Store;
-use crate::{blocker, downloads, passwords};
+use crate::{blocker, downloads, passwords, settings, updates};
 
 // All UI code runs on the main thread, so its state can live there.
 thread_local! {
@@ -91,7 +91,7 @@ fn open_first_tabs(mtm: MainThreadMarker) {
     if urls.is_empty() && tabs().is_empty() {
         urls = with_store(|s| s.session());
         if urls.is_empty() {
-            urls.push(HOME.into());
+            urls.push(settings::home());
         }
     }
     for url in urls {
@@ -100,6 +100,14 @@ fn open_first_tabs(mtm: MainThreadMarker) {
     }
     NSApplication::sharedApplication(mtm).activate();
     save_tabs_later();
+    updates::start();
+}
+
+/// Loads a built-in page again wherever it's open.
+pub fn refresh(url: &str) {
+    for tab in tabs().iter().filter(|t| t.url().starts_with(url)) {
+        tab.reload();
+    }
 }
 
 /// Shows a short message in the front tab.
@@ -109,12 +117,14 @@ pub fn say(message: &str) {
     }
 }
 
-/// The tab in front, or the last one that was if another app is in use.
+/// The tab in front, even while a panel or another app is in use.
 pub fn current(mtm: MainThreadMarker) -> Option<Retained<Browser>> {
     let app = NSApplication::sharedApplication(mtm);
-    let front = app.keyWindow().or_else(|| app.mainWindow());
-    let front = front.map_or(FRONT.with(|f| f.get()), |w| Retained::as_ptr(&w));
-    tabs().into_iter().find(|b| std::ptr::eq(b.window(), front))
+    let tabs = tabs();
+    // Front to back. Tabs that aren't selected don't count as visible.
+    let showing = app.orderedWindows().to_vec().into_iter().filter(|w| w.isVisible());
+    let mut windows = app.keyWindow().into_iter().chain(app.mainWindow()).chain(showing);
+    windows.find_map(|w| tabs.iter().find(|b| std::ptr::eq(b.window(), &*w)).cloned())
 }
 
 define_class!(
@@ -129,6 +139,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _: &NSNotification) {
+            settings::start();
             // The ad blocker comes first, so it covers the first page too.
             let mtm = self.mtm();
             blocker::update(mtm, move || open_first_tabs(mtm));
@@ -148,7 +159,7 @@ define_class!(
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopen(&self, _: &NSApplication, visible: bool) -> bool {
             if !visible && tabs().is_empty() {
-                Browser::open(HOME, false, None, true);
+                Browser::open(&settings::home(), false, None, true);
             }
             true
         }
@@ -198,7 +209,7 @@ define_class!(
 
         #[unsafe(method(newBrowserWindow:))]
         fn new_window(&self, _: Option<&AnyObject>) {
-            Browser::open(HOME, false, None, true);
+            Browser::open(&settings::home(), false, None, true);
         }
 
         #[unsafe(method(newPrivateWindow:))]
@@ -215,41 +226,19 @@ define_class!(
         }
 
         #[unsafe(method(clearBrowsingData:))]
-        fn clear_data(&self, _: Option<&AnyObject>) {
-            let alert = NSAlert::new(self.mtm());
-            alert.setMessageText(ns_string!("Clear history and website data?"));
-            alert.setInformativeText(ns_string!(
-                "This deletes your history, cookies and cached files, and signs you out of websites. It also empties the downloads list. Bookmarks, saved passwords and downloaded files are kept. You can't undo this."
-            ));
-            alert.addButtonWithTitle(ns_string!("Clear"));
-            alert.addButtonWithTitle(ns_string!("Cancel"));
-            if alert.runModal() != NSAlertFirstButtonReturn {
-                return;
-            }
-            with_store(|s| s.clear_history());
-            CLOSED.with(|c| c.borrow_mut().clear());
-            downloads::clear();
-            let tab = current(self.mtm());
-            let done = RcBlock::new(move || {
-                if let Some(tab) = &tab {
-                    tab.say("History and website data cleared.");
-                }
-            });
-            unsafe {
-                WKWebsiteDataStore::defaultDataStore(self.mtm())
-                    .removeDataOfTypes_modifiedSince_completionHandler(
-                        &WKWebsiteDataStore::allWebsiteDataTypes(self.mtm()),
-                        &NSDate::distantPast(),
-                        &done,
-                    );
-            }
+        fn clear_browsing_data(&self, _: Option<&AnyObject>) {
+            clear_data(self.mtm());
         }
 
         #[unsafe(method(toggleDarkMode:))]
-        fn toggle_dark(&self, item: &NSMenuItem) {
-            let settings = NSUserDefaults::standardUserDefaults();
-            settings.setBool_forKey(!settings.boolForKey(light_key()), light_key());
-            item.setState(apply_theme(self.mtm()));
+        fn toggle_dark_mode(&self, _: Option<&AnyObject>) {
+            toggle_dark(self.mtm());
+            refresh(settings::URL);
+        }
+
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self, _: Option<&AnyObject>) {
+            open_page(settings::URL, self.mtm());
         }
 
         #[unsafe(method(openDownloads:))]
@@ -268,6 +257,7 @@ define_class!(
             blocker::toggle(self.mtm(), move || {
                 if let Some(tab) = &tab {
                     tab.reload();
+                    refresh(settings::URL);
                     tab.say(if blocker::is_on() { "Blocking ads." } else { "Ad blocking is off." });
                 }
             });
@@ -289,7 +279,9 @@ define_class!(
         fn validate(&self, item: &NSMenuItem) -> bool {
             let tick = |on: bool| item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
             let action = item.action();
-            if action == Some(sel!(toggleBlocker:)) {
+            if action == Some(sel!(toggleDarkMode:)) {
+                tick(is_dark());
+            } else if action == Some(sel!(toggleBlocker:)) {
                 tick(blocker::is_on());
             } else if action == Some(sel!(toggleAdsHere:)) {
                 let site = current(self.mtm()).and_then(|t| blocker::site(&t.url()));
@@ -300,6 +292,37 @@ define_class!(
         }
     }
 );
+
+/// Asks first.
+pub fn clear_data(mtm: MainThreadMarker) {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(ns_string!("Clear history and website data?"));
+    alert.setInformativeText(ns_string!(
+        "This deletes your history, cookies and cached files, and signs you out of websites. It also empties the downloads list. Bookmarks, saved passwords and downloaded files are kept. You can't undo this."
+    ));
+    alert.addButtonWithTitle(ns_string!("Clear"));
+    alert.addButtonWithTitle(ns_string!("Cancel"));
+    if alert.runModal() != NSAlertFirstButtonReturn {
+        return;
+    }
+    with_store(|s| s.clear_history());
+    CLOSED.with(|c| c.borrow_mut().clear());
+    downloads::clear();
+    let tab = current(mtm);
+    let done = RcBlock::new(move || {
+        if let Some(tab) = &tab {
+            tab.say("History and website data cleared.");
+        }
+    });
+    unsafe {
+        WKWebsiteDataStore::defaultDataStore(mtm)
+            .removeDataOfTypes_modifiedSince_completionHandler(
+                &WKWebsiteDataStore::allWebsiteDataTypes(mtm),
+                &NSDate::distantPast(),
+                &done,
+            );
+    }
+}
 
 /// Shows a built-in page in the front tab, or in a new window without one.
 fn open_page(url: &str, mtm: MainThreadMarker) {
@@ -314,13 +337,21 @@ fn light_key() -> &'static NSString {
     ns_string!("LightMode")
 }
 
-/// Websites follow this too. Returns the state for the menu's tick.
-fn apply_theme(mtm: MainThreadMarker) -> NSControlStateValue {
-    let light = NSUserDefaults::standardUserDefaults().boolForKey(light_key());
+pub fn is_dark() -> bool {
+    !NSUserDefaults::standardUserDefaults().boolForKey(light_key())
+}
+
+pub fn toggle_dark(mtm: MainThreadMarker) {
+    NSUserDefaults::standardUserDefaults().setBool_forKey(is_dark(), light_key());
+    apply_theme(mtm);
+}
+
+/// Websites follow this too.
+fn apply_theme(mtm: MainThreadMarker) {
+    let light = !is_dark();
     // SAFETY: AppKit always provides these names.
     let name = unsafe { if light { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
     NSApplication::sharedApplication(mtm).setAppearance(NSAppearance::appearanceNamed(name).as_deref());
-    if light { NSControlStateValueOff } else { NSControlStateValueOn }
 }
 
 pub fn run() {
@@ -331,6 +362,7 @@ pub fn run() {
     let delegate: Retained<Delegate> =
         unsafe { msg_send![super(Delegate::alloc(mtm).set_ivars(())), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    apply_theme(mtm);
     build_menus(&app, mtm);
     #[cfg(feature = "selftest")]
     crate::browser::selftest::start();
@@ -347,6 +379,7 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
         ("Ferrite", vec![
             ("About Ferrite", sel!(orderFrontStandardAboutPanel:), ""),
             line,
+            ("Settings…", sel!(openSettings:), ","),
             ("Passwords", sel!(openPasswords:), ""),
             ("Clear Browsing Data…", sel!(clearBrowsingData:), ""),
             line,
@@ -361,6 +394,9 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
             ("New Private Window", sel!(newPrivateWindow:), "N"),
             ("Reopen Closed Tab", sel!(reopenTab:), "T"),
             ("Open Address…", sel!(focusAddress:), "l"),
+            line,
+            ("Print…", sel!(printPage:), "p"),
+            ("Save as PDF…", sel!(savePageAsPDF:), ""),
             line,
             ("Show Downloads", sel!(openDownloads:), "J"),
             line,
@@ -419,16 +455,13 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
             } else {
                 // SAFETY: each action takes one sender argument.
-                let item = unsafe {
+                unsafe {
                     menu.addItemWithTitle_action_keyEquivalent(
                         &NSString::from_str(name),
                         Some(action),
                         &NSString::from_str(key),
                     )
                 };
-                if action == sel!(toggleDarkMode:) {
-                    item.setState(apply_theme(mtm));
-                }
             }
         }
         if title == "Window" {

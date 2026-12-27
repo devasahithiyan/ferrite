@@ -16,7 +16,7 @@ use objc2_web_kit::*;
 
 use crate::store::{self, Entry, Store};
 use crate::app::{self, say};
-use crate::pages;
+use crate::{pages, settings};
 
 pub const URL: &str = "ferrite://downloads";
 const SAVED: &str = "downloads.tsv";
@@ -79,7 +79,8 @@ define_class!(
         #[unsafe(method(downloadDidFinish:))]
         fn finished(&self, download: &WKDownload) {
             if let Some(path) = change(download, |item| item.state = State::Done) {
-                say(&format!("Saved {} to Downloads.", file_name(&path)));
+                let folder = path.parent().map(file_name).unwrap_or_default();
+                say(&format!("Saved {} to {folder}.", file_name(&path)));
             }
         }
 
@@ -230,7 +231,7 @@ fn rows(private: bool) -> String {
             })
             .collect();
         if rows.is_empty() {
-            return "<header><h1>Downloads</h1></header><p>Files you download will be listed here. They're saved in your Downloads folder.</p>".into();
+            return "<header><h1>Downloads</h1></header><p>Files you download will be listed here. You can choose the folder in Settings.</p>".into();
         }
         let clear = link("clear", 0, "Clear list");
         format!("<header><h1>Downloads</h1>{clear}</header><ul>{}</ul>", rows.concat())
@@ -350,6 +351,9 @@ fn discard(path: &Path) {
 }
 
 pub fn downloads_dir() -> PathBuf {
+    if let Some(folder) = settings::downloads_folder() {
+        return folder;
+    }
     if cfg!(feature = "selftest") {
         return Store::default_dir().join("Downloads");
     }

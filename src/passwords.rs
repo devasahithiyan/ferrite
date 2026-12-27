@@ -117,6 +117,20 @@ fn site(frame: &WKFrameInfo) -> Option<String> {
     site_name(&kind, &host, port)
 }
 
+/// The same for an address, for importing. An old http address counts too,
+/// because its password will only ever be filled in over https.
+pub fn site_of(url: &str) -> Option<String> {
+    let url = NSURL::URLWithString(&NSString::from_str(url))?;
+    let kind = url.scheme()?.to_string().to_ascii_lowercase();
+    let host = url.host()?.to_string().to_ascii_lowercase();
+    let port = url.port().map_or(0, |p| p.integerValue());
+    match kind.as_str() {
+        "https" => site_name("https", &host, if port == 443 { 0 } else { port }),
+        "http" => site_name("https", &host, if port == 80 { 0 } else { port }),
+        _ => None,
+    }
+}
+
 fn site_name(kind: &str, host: &str, port: isize) -> Option<String> {
     let this_mac = kind == "http" && (host == "localhost" || host == "127.0.0.1");
     if host.is_empty() || !(kind == "https" || this_mac) {
@@ -467,11 +481,8 @@ fn copy(id: usize) {
     app::say("Password copied. It leaves the clipboard in a minute.");
 }
 
-/// Brings open passwords pages up to date.
 fn refresh() {
-    for tab in app::tabs().iter().filter(|t| t.url().starts_with(URL)) {
-        tab.reload();
-    }
+    app::refresh(URL);
 }
 
 #[cfg(test)]

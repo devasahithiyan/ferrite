@@ -10,6 +10,10 @@ use std::net::TcpListener;
 use crate::downloads::downloads_dir;
 use crate::keychain;
 
+thread_local! {
+    static SITE: Cell<u16> = const { Cell::new(0) };
+}
+
 type Step = (&'static str, Box<dyn Fn() -> bool>);
 
 const EMBED: &str = "<title>blocked</title><iframe src=ferrite://history onload=\"try{if(this.contentWindow.location.href!='about:blank')document.title='LEAK'}catch(e){document.title='LEAK'}\"></iframe>";
@@ -29,8 +33,17 @@ fn serve(listener: TcpListener) {
     for mut stream in listener.incoming().flatten() {
         std::thread::spawn(move || {
             let mut buffer = [0; 4096];
-            let n = stream.read(&mut buffer).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let mut request = String::new();
+            // Closing with part of a form unread would break the connection.
+            loop {
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                request += &String::from_utf8_lossy(&buffer[..n]);
+                let length = request.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ")?.parse().ok());
+                let body = request.split_once("\r\n\r\n").map(|(_, b)| b.len());
+                if n == 0 || body.map_or(false, |b| b >= length.unwrap_or(0)) {
+                    break;
+                }
+            }
             let (extra, body) = match request.split(' ').nth(1).unwrap_or("") {
                 "/one" => ("", "<title>Page one</title><h1>Page one</h1><a id=two href=/two>Go to page two</a>"),
                 "/two" => ("", "<title>Page two</title><h1>The second page</h1><a id=blank target=_blank href=/one>Page one in a new tab</a>"),
@@ -45,6 +58,8 @@ fn serve(listener: TcpListener) {
                     }
                     return;
                 }
+                "/print" => ("", "<title>Ticket</title><h1>Ticket 42</h1><p>Row F, seat 7</p><div style='height:1500px'></div><p>Second page</p>"),
+                "/Cargo.toml" => ("", "[package]\nversion = \"99.1.0\"\n"),
                 "/login" | "/login-again" => ("", LOGIN),
                 "/parts" => ("", PARTS),
                 "/framed" => ("", "<title>Framed</title><iframe src=/login></iframe>"),
@@ -115,6 +130,12 @@ fn sign_in(user: &str, password: &str, to: &str) -> bool {
     js(&format!("u.value = {user:?}; p.value = {password:?}; document.forms[0].action = '{to}'; go.click()"))
 }
 
+/// Page one's address as someone would type it.
+fn site_text() -> String {
+    let port = SITE.with(|s| s.get());
+    format!("127.0.0.1:{port}/one")
+}
+
 /// Whether the password strip is showing this.
 fn asks(text: &str) -> bool {
     let panel = now();
@@ -129,6 +150,8 @@ fn forget_test_passwords() -> bool {
 
 /// Ends the page's own process, as a real crash would.
 fn crash() -> bool {
+    // A covered window waits until it can be seen before it reloads.
+    now().window().orderFrontRegardless();
     let id: i32 = unsafe { msg_send![&*now().ivars().web, _webProcessIdentifier] };
     id > 1 && std::process::Command::new("/bin/kill").args(["-9", &id.to_string()]).status().map_or(false, |s| s.success())
 }
@@ -260,12 +283,50 @@ fn steps(site: String) -> Vec<Step> {
         s("open a page", go("crash")),
         s("  arrives", || now().title() == "Before"),
         s("crash it", crash),
+        s("  keeps its address", || now().url().ends_with("/crash")),
         s("  comes back by itself", || now().title() == "Reloaded" && status("crashed, so Ferrite reloaded it")),
         s("crash it again", crash),
         s("  stops trying", || status("keeps crashing")),
         s("reload", || menu(sel!(pageReload:))),
         s("  works", || now().title() == "Reloaded"),
         s("  open tabs are already saved", || app::with_store(|s| s.session()).last().map_or(false, |u| u.ends_with("/crash"))),
+        s("back to page one", go("one")),
+        s("  arrives", is_at("one")),
+        s("page to print", go("print")),
+        s("  arrives", is_at("print")),
+        s("save as PDF", || { now().save_pdf(&downloads_dir().join("ticket.pdf")); true }),
+        s("  is a PDF", || std::fs::read(downloads_dir().join("ticket.pdf")).map_or(false, |b| b.starts_with(b"%PDF") && b.len() > 2000)),
+        s("  says so", || status("PDF saved")),
+        s("page prints itself", || js("window.print()")),
+        s("  opens the print panel", || now().ivars().window.attachedSheet().is_some()),
+        s("cancel it", || { let tab = now(); let w = &tab.ivars().window; w.endSheet_returnCode(&w.attachedSheet().unwrap(), 0); true }),
+        s("  closes", || now().ivars().window.attachedSheet().is_none()),
+        s("settings", || menu(sel!(openSettings:))),
+        s("  loads", || at("ferrite://settings")),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("picture: settings", || shot("settings")),
+        s("website-made settings link", || js("location.href = 'ferrite://settings/search/1?0'")),
+        s("  changes nothing", || at_page("?0") && crate::settings::get("search").is_none()),
+        s("choose DuckDuckGo", || js("[...document.links].find(a => a.textContent == 'DuckDuckGo').click()")),
+        s("  is used and saved", || address::search("a b") == "https://duckduckgo.com/?q=a%20b" && crate::settings::get("search").as_deref() == Some("DuckDuckGo")),
+        s("  page shows it", || { check("document.querySelector('i').textContent"); now().title() == "DuckDuckGo" }),
+        s("back to Google", || js("[...document.links].find(a => a.textContent == 'Google').click()")),
+        s("  is used", || address::search("a").contains("google")),
+        s("set a home page", || !crate::settings::set_home("two words") && crate::settings::set_home(&site_text())),
+        s("go home", || menu(sel!(goHome:))),
+        s("  opens it", || now().title() == "Page one"),
+        s("undo that", || { crate::settings::set("home", None); true }),
+        s("check for updates", || { crate::updates::check(&format!("http://{}", site_text().replace("/one", "/Cargo.toml")), true); true }),
+        s("  finds one", || status("Ferrite 99.1.0 is available")),
+        s("settings again", || menu(sel!(openSettings:))),
+        s("  shows it", || { check("document.body.innerText.includes('Ferrite 99.1.0')"); now().title() == "true" }),
+        s("check without internet", || { crate::updates::check("http://127.0.0.1:1/", true); true }),
+        s("  says it couldn't", || status("couldn't check for updates")),
+        s("import a bookmark twice", || {
+            let two = || crate::import::from_html("<A HREF=\"https://imported.example/\">Imported</A><A HREF=\"javascript:x\">No</A>");
+            app::with_store(|s| s.add_bookmarks(two()) == 1 && s.add_bookmarks(two()) == 0 && s.bookmarks.last().unwrap().title == "Imported")
+        }),
         s("back to page one", go("one")),
         s("  arrives", is_at("one")),
         s(PASSWORDS_START, forget_test_passwords),
@@ -355,6 +416,13 @@ fn steps(site: String) -> Vec<Step> {
         s("(let it settle)", || true),
         s("(let it settle)", || true),
         s("  doesn't ask", || !now().passwords().strip.is_open()),
+        s("import passwords", || {
+            let file = "name,url,username,password\nx,https://imported.example/login,me,\"a,b\"\n";
+            crate::import::add_passwords(file) == (1, 0, 0)
+                && crate::import::add_passwords(&file.replace("a,b", "older")) == (0, 1, 0)
+                && keychain::password("imported.example", "me").as_deref() == Some("a,b")
+                && keychain::delete("imported.example", "me")
+        }),
         s("passwords page", || menu(sel!(openPasswords:))),
         s("  lists it without the password", || at("ferrite://passwords") && { check("document.querySelectorAll('li').length == 2 && document.body.innerText.includes('deva') && !document.documentElement.outerHTML.includes('new one')"); now().title() == "true" }),
         s("picture: passwords", || shot("passwords")),
@@ -427,6 +495,7 @@ pub fn start() {
     std::env::var("FERRITE_DATA_DIR").expect("set FERRITE_DATA_DIR for the self-test");
     std::fs::create_dir_all(downloads_dir()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    SITE.with(|s| s.set(listener.local_addr().unwrap().port()));
     let mut steps = steps(format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port()));
     // FERRITE_PART=passwords runs only those checks, and =rest all the others.
     let find = |name| steps.iter().position(|s| s.0 == name).unwrap();
@@ -440,6 +509,10 @@ pub fn start() {
 
     let (next, failed, tries) = (Cell::new(0), Cell::new(0), Cell::new(0));
     let tick = RcBlock::new(move |_: ptr::NonNull<NSTimer>| {
+        // The first tab opens once the ad blocker is ready.
+        if app::tabs().is_empty() {
+            return;
+        }
         let n = next.replace(next.get() + 1);
         if let Some((name, step)) = steps.get(n) {
             let ok = step();

@@ -104,6 +104,21 @@ impl Store {
         added
     }
 
+    /// Adds web pages that aren't bookmarked yet, given as address and title.
+    /// Returns how many that was.
+    pub fn add_bookmarks(&mut self, pages: Vec<(String, String)>) -> usize {
+        self.refresh();
+        let before = self.bookmarks.len();
+        for (url, title) in pages {
+            let web = url.starts_with("https://") || url.starts_with("http://");
+            if web && !self.is_bookmarked(&url) {
+                self.bookmarks.push(entry(&url, &title));
+            }
+        }
+        self.save("bookmarks.tsv", &self.bookmarks);
+        self.bookmarks.len() - before
+    }
+
     /// Most recent distinct pages, newest first.
     pub fn recent(&self, limit: usize) -> Vec<&Entry> {
         let mut seen = std::collections::HashSet::new();

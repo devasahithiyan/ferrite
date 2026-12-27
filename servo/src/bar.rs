@@ -361,7 +361,7 @@ impl Bar {
         let mut choices = vec![Choice {
             symbol: if search { "magnifyingglass" } else { "globe" },
             title: typed.trim().to_string(),
-            detail: if search { format!("Search {}", address::SEARCH_NAME) } else { "Open address".into() },
+            detail: if search { format!("Search {}", address::search_name()) } else { "Open address".into() },
             url: url.clone(),
         }];
         let same = |a: &str| store::bare(a).trim_end_matches('/') == store::bare(&url).trim_end_matches('/');

@@ -55,6 +55,9 @@ input{font:inherit;width:240px;padding:7px 12px;border:1px solid var(--line);bor
 .rows b{font-weight:500}
 .rows span{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .rows progress{display:block;width:100%;height:6px;margin-top:8px;accent-color:var(--south)}
+.rows li{flex-wrap:wrap}
+.rows li div{min-width:200px}
+.rows i{font-style:normal;font-weight:600;padding:4px 8px}
 .rows .later{margin-top:36px}
 
 .error main{padding-top:24vh}

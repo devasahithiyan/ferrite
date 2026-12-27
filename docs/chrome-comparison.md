@@ -22,9 +22,9 @@ WebKit, which comes with macOS and also powers Safari. So:
 | --- | --- | --- |
 | Engine | WebKit, from macOS | Blink and V8, included |
 | Size on the Mac it was built on | about 0.9 MB | about 1.5 GB |
-| Own code | about 4,600 lines of Rust | millions of lines, mostly C++ |
+| Own code | about 5,400 lines of Rust | millions of lines, mostly C++ |
 | Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
-| Updates | rebuild it yourself | automatic |
+| Updates | tells you, then rebuild it yourself | automatic |
 | Tabs, bookmarks, history, find, zoom | yes | yes |
 | Private windows | yes | yes |
 | Downloads | list with progress and cancel, no pause | full manager |
@@ -32,7 +32,7 @@ WebKit, which comes with macOS and also powers Safari. So:
 | Restore tabs | always | optional |
 | Tab groups, pinned tabs, tab search | no | yes |
 | Address bar suggestions | from bookmarks and history | also from the web |
-| Default search | Google, changed in code | Google, changed in settings |
+| Default search | Google, or three others | Google, or others |
 | Extensions | no | yes |
 | Saved passwords | in the Mac's Keychain | in Chrome or a Google account |
 | Addresses and cards filled in | no | yes |
@@ -40,12 +40,13 @@ WebKit, which comes with macOS and also powers Safari. So:
 | Sync between devices | no | yes, with a Google account |
 | Profiles | no | yes |
 | Translation | no | yes |
-| Printing | no | yes |
-| Settings page | no | yes |
+| Printing and PDFs | yes | yes |
+| Import from other browsers | bookmarks and passwords, from files | yes |
+| Settings page | a short one | yes |
 | Developer tools | WebKit's Web Inspector | Chrome DevTools |
 | WebUSB, Web Bluetooth, Web Serial | no | yes |
 | Username and password pop-ups (HTTP authentication) | no | yes |
-| Usage reports | none sent by Ferrite | optional, sent to Google |
+| Usage reports | none, only a daily version check | optional, sent to Google |
 
 The sizes aren't like for like: Ferrite is small because the engine is already
 part of macOS.

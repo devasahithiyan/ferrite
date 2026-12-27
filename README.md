@@ -42,7 +42,7 @@ and bookmarks.
 - Tabs, including reopening closed tabs and restoring tabs at the next start,
   even after a crash
 - Ads and trackers from about 140 companies blocked, with a switch for each site
-- One bar for addresses and searches (Google), with suggestions from your
+- One bar for addresses and searches (Google, DuckDuckGo, Bing or Brave), with suggestions from your
   bookmarks and history
 - Dark by default, websites included. **View > Dark Mode** switches it off
 - Saved passwords, kept in your Mac's Keychain
@@ -51,6 +51,9 @@ and bookmarks.
 - Downloads, with a list that shows progress and lets you cancel, open or find a
   file. Nothing is overwritten
 - Pages that crash reload themselves once
+- Printing, and saving a page as a PDF
+- Bookmarks and passwords brought over from other browsers
+- A settings page, and a notice when a newer version is on GitHub
 - Find on page, page zoom, full screen, swipe to go back
 - Pop-ups blocked unless you clicked something
 - WebKit's Web Inspector, from the right-click menu
@@ -71,6 +74,8 @@ and bookmarks.
 | ⌘D, ⇧⌘B | Bookmark this page, show bookmarks |
 | ⌘Y, ⇧⌘H | Show history, home page |
 | ⇧⌘J | Show downloads |
+| ⌘P | Print, or save as a PDF |
+| ⌘, | Settings |
 | ⌘-click | Open a link in a background tab |
 
 ## Ad blocking
@@ -95,9 +100,26 @@ They're ordinary Keychain entries named "Ferrite", so other software you allow
 can read them too. Ferrite is signed for local use only, so after each rebuild
 macOS asks before giving it a password it saved earlier. Choose **Always Allow**.
 
+## Moving from another browser
+
+Open **Settings** (⌘,) and look under **Bring over from another browser**.
+
+- **Bookmarks:** export them from the other browser as an HTML file and choose it.
+  If Chrome is on this Mac, **From Chrome** reads its main profile directly.
+- **Passwords:** export them as a CSV file and choose it. A password Ferrite
+  already has is never replaced. The file is readable by anyone who opens it, so
+  Ferrite then offers to move it to the Trash.
+
+## Updates
+
+Once a day Ferrite reads the version number in this repository's `Cargo.toml` and
+tells you if it's newer than yours. It sends nothing about you and installs
+nothing: pull, run `./bundle.sh` and replace the app. Settings turns this off.
+To announce a version, raise it in `Cargo.toml` and `macos/Info.plist`.
+
 ## Your data
 
-History, bookmarks, the downloads list and open tabs are plain text files in
+History, bookmarks, the downloads list, settings and open tabs are plain text files in
 `~/Library/Application Support/Ferrite`. They are not encrypted and never leave
 your Mac. Passwords are never in them, but `never-save.tsv` lists sites you chose
 not to save one for. WebKit stores cookies and caches separately. **Ferrite > Clear
@@ -107,7 +129,7 @@ downloaded files.
 
 Set `FERRITE_DATA_DIR` to keep the text files somewhere else.
 
-To use another search engine, change `SEARCH` and `SEARCH_NAME` in `src/address.rs` and rebuild.
+To add a search engine, add it to `ENGINES` in `src/address.rs` and rebuild.
 
 ## Tests
 
