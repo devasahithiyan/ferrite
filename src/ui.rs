@@ -6,10 +6,14 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{class, define_class, msg_send, sel, AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{class, define_class, msg_send, sel, AnyThread, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use objc2_quartz_core::{kCAMediaTimingFunctionEaseOut, CAMediaTimingFunction};
+use objc2_quartz_core::{
+    kCAFillModeBackwards, kCAFillModeForwards, kCAMediaTimingFunctionEaseOut, CABasicAnimation, CACurrentMediaTime,
+    CAGradientLayer, CALayer, CAMediaTiming, CAMediaTimingFunction, CASpringAnimation, CATransaction, CATransform3D,
+    NSValueCATransform3DAdditions,
+};
 
 // Symbol effects live here; the classes are looked up by name.
 #[link(name = "Symbols", kind = "framework")]
@@ -19,12 +23,104 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
+fn still() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// Where a view springs from on its way to its normal place.
+#[derive(Clone, Copy)]
+pub struct From {
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    pub alpha: f64,
+    pub delay: f64,
+}
+
+pub const PLACE: From = From { x: 0.0, y: 0.0, scale: 1.0, alpha: 1.0, delay: 0.0 };
+
+/// Moves and scales about the middle of the layer.
+fn transform(layer: &CALayer, from: From) -> Retained<NSValue> {
+    let (size, anchor) = (layer.bounds().size, layer.anchorPoint());
+    let mut t = CATransform3D::new_scale(from.scale, from.scale, 1.0);
+    t.m41 = from.x + (0.5 - anchor.x) * size.width * (1.0 - from.scale);
+    t.m42 = from.y + (0.5 - anchor.y) * size.height * (1.0 - from.scale);
+    unsafe { NSValue::valueWithCATransform3D(t) }
+}
+
+/// Lets a view spring into place. Only its picture moves: the view is already
+/// where it belongs, so clicks and layout are right from the start.
+pub fn spring(view: &NSView, from: From) {
+    if still() {
+        return;
+    }
+    view.setWantsLayer(true);
+    let Some(layer) = view.layer() else { return };
+    let animate = |key: &str, start: &AnyObject, end: &AnyObject, damping: f64| {
+        let key = NSString::from_str(key);
+        let a = CASpringAnimation::animationWithKeyPath(Some(&key));
+        a.setStiffness(320.0);
+        a.setDamping(damping);
+        // SAFETY: the values have the types these properties need.
+        unsafe {
+            a.setFromValue(Some(start));
+            a.setToValue(Some(end));
+            a.setFillMode(kCAFillModeBackwards);
+        }
+        a.setDuration(a.settlingDuration());
+        a.setBeginTime(CACurrentMediaTime() + from.delay);
+        layer.addAnimation_forKey(&a, Some(&key));
+    };
+    animate("transform", &transform(&layer, from), &transform(&layer, PLACE), 24.0);
+    if from.alpha < 1.0 {
+        // No bounce, since opacity can't go past 1.
+        animate("opacity", &NSNumber::new_f64(from.alpha), &NSNumber::new_f64(1.0), 36.0);
+    }
+}
+
+/// Holds a view slightly smaller until `spring` lets it go.
+fn press(view: &NSView) {
+    view.setWantsLayer(true);
+    let Some(layer) = view.layer().filter(|_| !still()) else { return };
+    let a = CABasicAnimation::animationWithKeyPath(Some(ns_string!("transform")));
+    // SAFETY: a transform is what this property needs.
+    unsafe {
+        a.setToValue(Some(&transform(&layer, From { scale: 0.78, ..PLACE })));
+        a.setFillMode(kCAFillModeForwards);
+    }
+    a.setDuration(0.08);
+    a.setRemovedOnCompletion(false);
+    layer.addAnimation_forKey(&a, Some(ns_string!("transform")));
+}
+
+define_class!(
+    // SAFETY: only overrides documented methods, and has no Drop.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FerriteIconButton"]
+    pub struct IconButton;
+
+    impl IconButton {
+        // Returns once the mouse button is up again.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let icon = unsafe { self.superview() };
+            if let Some(icon) = &icon {
+                press(icon);
+            }
+            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+            if let Some(icon) = &icon {
+                spring(icon, From { scale: 0.78, ..PLACE });
+            }
+        }
+    }
+);
+
 /// Runs `changes` as one animation. Instant if the user turned on Reduce Motion.
 pub fn animate(seconds: f64, changes: impl FnOnce(), done: impl Fn() + 'static) {
-    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
     NSAnimationContext::beginGrouping();
     let context = NSAnimationContext::currentContext();
-    context.setDuration(if still { 0.0 } else { seconds });
+    context.setDuration(if still() { 0.0 } else { seconds });
     // SAFETY: the constant is always present in QuartzCore.
     let ease = CAMediaTimingFunction::functionWithName(unsafe { kCAMediaTimingFunctionEaseOut });
     context.setTimingFunction(Some(&ease));
@@ -43,7 +139,7 @@ fn symbol(name: &str, description: &str) -> Option<Retained<NSImage>> {
 /// A symbol that can change into another one, optionally clickable.
 pub struct Icon {
     pub view: Retained<NSView>,
-    pub button: Retained<NSButton>,
+    pub button: Retained<IconButton>,
     image: Retained<NSImageView>,
     shown: Cell<&'static str>,
 }
@@ -56,7 +152,9 @@ impl Icon {
         image.setImage(symbol(name, hint).as_deref());
         image.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         // On top of the image, so the button gets every click.
-        let button = NSButton::initWithFrame(NSButton::alloc(mtm), frame);
+        // SAFETY: NSButton's initWithFrame: has this signature.
+        let button: Retained<IconButton> =
+            unsafe { msg_send![super(IconButton::alloc(mtm).set_ivars(())), initWithFrame: frame] };
         button.setTitle(ns_string!(""));
         button.setBezelStyle(NSBezelStyle::Toolbar);
         button.setShowsBorderOnlyWhileMouseInside(true);
@@ -145,15 +243,12 @@ impl Floating {
 
     pub fn show(&self, place: NSRect) {
         let was_open = self.open.replace(true);
-        if !was_open {
-            let mut start = place;
-            start.origin.y += self.slide;
-            self.view.setFrame(start);
-            self.view.setAlphaValue(0.0);
-            self.view.setHidden(false);
-        }
         let view = &self.view;
-        animate(0.18, || {
+        view.setHidden(false);
+        if !was_open {
+            spring(view, From { y: self.slide * 2.0, scale: 0.94, alpha: 0.0, ..PLACE });
+        }
+        animate(if was_open { 0.18 } else { 0.0 }, || {
             view.animator().setAlphaValue(1.0);
             view.animator().setFrame(place);
         }, || {});
@@ -224,7 +319,7 @@ pub struct Capsule {
     pub star: Icon,
     pub reload: Icon,
     outline: Retained<NSBox>,
-    progress: Retained<NSBox>,
+    progress: Retained<NSView>,
     loading: Cell<bool>,
 }
 
@@ -234,17 +329,39 @@ impl Capsule {
     pub fn new(mtm: MainThreadMarker) -> Capsule {
         let (w, h) = (600.0, CAPSULE_HEIGHT);
         let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w, h));
+        // Not clipped, so it can glow. Its contents are.
         view.setWantsLayer(true);
         if let Some(layer) = view.layer() {
+            layer.setMasksToBounds(false);
+            layer.setShadowOffset(NSSize::new(0.0, 0.0));
+            layer.setShadowRadius(7.0);
+        }
+        let clip = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w, h));
+        clip.setAutoresizingMask(fill());
+        clip.setWantsLayer(true);
+        if let Some(layer) = clip.layer() {
             layer.setCornerRadius(h / 2.0);
             layer.setMasksToBounds(true);
         }
-        let outline = plain_box(&NSColor::quaternarySystemFillColor(), h / 2.0, mtm);
+        view.addSubview(&clip);
+        let outline = plain_box(&NSColor::textBackgroundColor(), h / 2.0, mtm);
         outline.setFrame(rect(0.0, 0.0, w, h));
         outline.setAutoresizingMask(fill());
 
-        let progress = plain_box(&NSColor::controlAccentColor(), 0.0, mtm);
-        progress.setFrame(rect(0.0, 0.0, 0.0, 2.5));
+        // From a magnet's blue end to its red one.
+        let progress = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 0.0, 3.0));
+        let gradient = CAGradientLayer::new();
+        let (blue, red) = (south().CGColor(), north().CGColor());
+        // SAFETY: Core Graphics colours are objects too, and an array of them
+        // is what this property needs.
+        unsafe {
+            let object = |c: &objc2_core_graphics::CGColor| &*(c as *const _ as *const AnyObject);
+            gradient.setColors(Some(&NSArray::from_slice(&[object(&blue), object(&red)])));
+        }
+        gradient.setStartPoint(NSPoint::new(0.0, 0.5));
+        gradient.setEndPoint(NSPoint::new(1.0, 0.5));
+        progress.setLayer(Some(&gradient));
+        progress.setWantsLayer(true);
 
         let security = Icon::new("magnifyingglass", "", 24.0, mtm);
         security.view.setFrameOrigin(NSPoint::new(7.0, 4.0));
@@ -266,7 +383,7 @@ impl Capsule {
             icon.view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
         }
         for part in [&**outline as &NSView, &progress, &security.view, &field, &star.view, &reload.view] {
-            view.addSubview(part);
+            clip.addSubview(part);
         }
 
         view.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -291,6 +408,60 @@ impl Capsule {
         let color = if focused { NSColor::controlAccentColor() } else { NSColor::separatorColor() };
         self.outline.setBorderColor(&color);
         self.outline.setBorderWidth(if focused { 2.0 } else { 1.0 });
+        if let Some(layer) = self.view.layer() {
+            let glowed = layer.shadowOpacity() > 0.0;
+            layer.setShadowColor(Some(&NSColor::controlAccentColor().CGColor()));
+            layer.setShadowOpacity(if focused { 0.55 } else { 0.0 });
+            if focused && !glowed {
+                spring(&self.view, From { scale: 0.985, ..PLACE });
+            }
+        }
+    }
+
+    /// Filings fly off the star when a page is bookmarked.
+    pub fn burst(&self) {
+        self.star.bounce();
+        let Some(layer) = self.view.layer().filter(|_| !still()) else { return };
+        let star = self.star.view.frame();
+        let (x, y) = (star.origin.x + star.size.width / 2.0, star.origin.y + star.size.height / 2.0);
+        let mut filings = Vec::new();
+        CATransaction::begin();
+        for n in 0..14 {
+            let angle = f64::from(n) / 14.0 * std::f64::consts::TAU;
+            let filing = CALayer::new();
+            filing.setBounds(rect(0.0, 0.0, 7.0, 2.0));
+            filing.setCornerRadius(1.0);
+            filing.setBackgroundColor(Some(&if angle.cos() < 0.0 { south() } else { north() }.CGColor()));
+            filing.setOpacity(0.0);
+            layer.addSublayer(&filing);
+            let at = |distance: f64| {
+                let mut t = CATransform3D::new_rotation(angle, 0.0, 0.0, 1.0);
+                t.m41 = x + angle.cos() * distance;
+                t.m42 = y + angle.sin() * distance;
+                unsafe { NSValue::valueWithCATransform3D(t) }
+            };
+            let reach = if n % 2 == 0 { 26.0 } else { 19.0 };
+            let ends: [(&str, Retained<AnyObject>, Retained<AnyObject>); 2] = [
+                ("transform", at(5.0).into(), at(reach).into()),
+                ("opacity", NSNumber::new_f64(1.0).into(), NSNumber::new_f64(0.0).into()),
+            ];
+            for (key, start, end) in ends {
+                let key = NSString::from_str(key);
+                let a = CABasicAnimation::animationWithKeyPath(Some(&key));
+                // SAFETY: the values have the types these properties need.
+                unsafe {
+                    a.setFromValue(Some(&start));
+                    a.setToValue(Some(&end));
+                    a.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(kCAMediaTimingFunctionEaseOut)));
+                }
+                a.setDuration(0.55);
+                filing.addAnimation_forKey(&a, Some(&key));
+            }
+            filings.push(filing);
+        }
+        let done = RcBlock::new(move || filings.iter().for_each(|f| f.removeFromSuperlayer()));
+        unsafe { CATransaction::setCompletionBlock(Some(&done)) };
+        CATransaction::commit();
     }
 
     /// The site's name stands out, since that's the part worth checking.
@@ -319,13 +490,13 @@ impl Capsule {
         let was_loading = self.loading.replace(loading);
         if loading {
             if !was_loading {
-                bar.setFrame(rect(0.0, 0.0, 0.0, 2.5));
+                bar.setFrame(rect(0.0, 0.0, 0.0, 3.0));
                 bar.setAlphaValue(1.0);
             }
-            animate(0.3, || bar.animator().setFrame(rect(0.0, 0.0, width * amount, 2.5)), || {});
+            animate(0.3, || bar.animator().setFrame(rect(0.0, 0.0, width * amount, 3.0)), || {});
         } else if was_loading {
             animate(0.35, || {
-                bar.animator().setFrame(rect(0.0, 0.0, width, 2.5));
+                bar.animator().setFrame(rect(0.0, 0.0, width, 3.0));
                 bar.animator().setAlphaValue(0.0);
             }, || {});
         }
@@ -366,6 +537,7 @@ impl Suggestions {
     pub fn show(&self, choices: Vec<Choice>, x: f64, top: f64, width: f64, target: &AnyObject) {
         let mtm = self.rows.mtm();
         let height = choices.len() as f64 * ROW + 2.0 * EDGE;
+        let opening = !self.panel.is_open();
         for old in self.rows.subviews() {
             old.removeFromSuperview();
         }
@@ -397,6 +569,9 @@ impl Suggestions {
                 row.addSubview(part);
             }
             self.rows.addSubview(&row);
+            if opening {
+                spring(&row, From { y: 14.0, alpha: 0.0, delay: n as f64 * 0.028, ..PLACE });
+            }
         }
         self.choices.replace(choices);
         self.selected.set(0);
@@ -429,6 +604,60 @@ impl Suggestions {
         }
         self.choices.borrow().get(n.unwrap_or(self.selected.get())).map(|c| c.url.clone())
     }
+}
+
+/// The two ends of the magnet, as on the start page.
+fn south() -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.36, 0.58, 1.0, 1.0)
+}
+
+fn north() -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.42, 0.40, 1.0)
+}
+
+/// The page, raised above the window on a rounded card.
+pub fn page_card(page: &NSView, frame: NSRect, mtm: MainThreadMarker) -> Retained<NSView> {
+    let card = NSView::initWithFrame(NSView::alloc(mtm), frame);
+    card.setAutoresizingMask(fill());
+    card.setWantsLayer(true);
+    let shadow = NSShadow::new();
+    shadow.setShadowBlurRadius(12.0);
+    shadow.setShadowOffset(NSSize::new(0.0, -3.0));
+    shadow.setShadowColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.38)));
+    card.setShadow(Some(&shadow));
+    page.setFrame(card.bounds());
+    page.setAutoresizingMask(fill());
+    page.setWantsLayer(true);
+    if let Some(layer) = page.layer() {
+        layer.setCornerRadius(11.0);
+        layer.setMasksToBounds(true);
+    }
+    card.addSubview(page);
+    card
+}
+
+/// Fades the window's own colour towards `color`.
+pub fn tint_window(window: &NSWindow, color: &NSColor, turn: &Rc<Cell<u32>>) {
+    let start = window.backgroundColor();
+    let steps = if still() { 1 } else { 18 };
+    let this = turn.get().wrapping_add(1);
+    turn.set(this);
+    let (window, color, turn, step) = (window.retain(), color.retain(), turn.clone(), Cell::new(0));
+    let tick = RcBlock::new(move |timer: std::ptr::NonNull<NSTimer>| {
+        step.set(step.get() + 1);
+        let part = f64::from(step.get()) / f64::from(steps);
+        // A newer fade replaces this one.
+        if turn.get() == this {
+            if let Some(mix) = start.blendedColorWithFraction_ofColor(part, &color) {
+                window.setBackgroundColor(Some(&mix));
+            }
+        }
+        if turn.get() != this || step.get() >= steps {
+            // SAFETY: the timer passes itself, on the thread that made it.
+            unsafe { timer.as_ref() }.invalidate();
+        }
+    });
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &tick) };
 }
 
 pub fn fill() -> NSAutoresizingMaskOptions {

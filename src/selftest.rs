@@ -43,6 +43,23 @@ fn now() -> Retained<Browser> {
     app::tabs().last().cloned().expect("an open tab")
 }
 
+/// Clicks with real mouse events, through the window.
+fn click(view: &NSView) -> bool {
+    let window = view.window().unwrap();
+    let at = view.convertRect_toView(view.bounds(), None);
+    let at = NSPoint::new(at.origin.x + at.size.width / 2.0, at.origin.y + at.size.height / 2.0);
+    let event = |kind| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, at, NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
+        )
+        .unwrap()
+    };
+    // Queued first, because handling the press waits for the release.
+    NSApplication::sharedApplication(mtm()).postEvent_atStart(&event(NSEventType::LeftMouseUp), false);
+    window.sendEvent(&event(NSEventType::LeftMouseDown));
+    true
+}
+
 /// Sends an action to the current tab, or to the app if tabs don't handle it.
 fn menu(action: Sel) -> bool {
     let app = NSApplication::sharedApplication(mtm());
@@ -86,6 +103,7 @@ fn shot(name: &'static str) -> bool {
     let tab = now();
     let window = &tab.ivars().window;
     let bar = window.tabGroup().map_or(false, |g| g.isTabBarVisible());
+    println!("     {name}: loading {}, on screen {}", unsafe { tab.ivars().web.isLoading() }, window.occlusionState().contains(NSWindowOcclusionState::Visible));
     println!("     tab bar visible: {bar}, height above page area: {}", window.frame().size.height - window.contentLayoutRect().size.height);
     let dir = crate::store::Store::default_dir();
     let frame = unsafe { tab.ivars().window.contentView().unwrap().superview() }.unwrap();
@@ -123,7 +141,8 @@ fn steps(site: String) -> Vec<Step> {
         s("picture: home", || shot("home")),
         s("type an address", go("one")),
         s("  page loads", is_at("one")),
-        s("  bookmark it", || menu(sel!(toggleBookmark:)) && status("Bookmark added")),
+        s("click the star", || click(&now().ivars().capsule.star.button)),
+        s("  bookmarks it", || status("Bookmark added") && app::with_store(|s| s.bookmarks.len() == 1)),
         s("picture: page", || shot("page")),
         s("  address bar loses its outline", || !now().ivars().capsule.looks_focused()),
         s("follow a link", || js("document.querySelector('#two').click()")),
@@ -187,6 +206,12 @@ fn steps(site: String) -> Vec<Step> {
         s("picture: history", || shot("history")),
         s("site embeds history", go("embed")),
         s("  is blocked", || now().title() == "blocked"),
+        s("start page", || menu(sel!(goHome:))),
+        s("  loads", || at(HOME)),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("picture: start", || shot("start")),
         s("private window", || menu(sel!(newPrivateWindow:))),
         s("  is separate", || now().is_private() && tab_count() == 1),
         s("visit a page", go("secret")),
@@ -196,7 +221,8 @@ fn steps(site: String) -> Vec<Step> {
         s("close private window", || { now().window().performClose(None); true }),
         s("  closes", || !now().is_private()),
         s("real site", || enter("en.wikipedia.org/wiki/Rust_(programming_language)")),
-        s("  loads", || now().title().contains("Rust") && now().url().starts_with("https://en.wikipedia.org/")),
+        s("  loads", || !unsafe { now().ivars().web.isLoading() } && now().title().contains("Rust") && now().url().starts_with("https://en.wikipedia.org/")),
+        s("(let it settle)", || true),
         s("picture: wikipedia", || shot("wikipedia")),
     ]
 }

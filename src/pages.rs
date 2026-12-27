@@ -7,6 +7,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const STYLE: &str = include_str!("pages.css");
 const FILINGS: &str = include_str!("filings.js");
+/// Staggers what's on screen; anything further down doesn't keep you waiting.
+/// WebKit pauses hidden windows, which would leave a page there blank, so
+/// those skip the entrance.
+const ARRIVE: &str = "if(!document.hidden){document.body.classList.add('arrive');\
+    document.querySelectorAll('h1,h2,p,li,.button').forEach((e,n)=>e.style.setProperty('--n',Math.min(n,14)))}";
 const FILTER: &str = include_str!("filter.js");
 
 /// `script` runs under a nonce, so nothing else on the page can.
@@ -17,7 +22,7 @@ fn page(title: &str, class: &str, body: &str, script: &str) -> String {
          <meta http-equiv=Content-Security-Policy content=\"default-src 'none';style-src 'unsafe-inline';script-src 'nonce-{nonce:x}'\">\
          <meta name=viewport content='width=device-width'>\
          <title>{title}</title><style>{STYLE}</style><body class='{class}'>{body}\
-         <script nonce={nonce:x}>{script}</script></html>"
+         <script nonce={nonce:x}>{script}{ARRIVE}</script></html>"
     )
 }
 

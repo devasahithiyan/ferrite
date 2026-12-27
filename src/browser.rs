@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr;
+use std::rc::Rc;
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -14,7 +15,7 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use objc2_web_kit::*;
 
-use crate::ui::{self, rect, Capsule, Choice, Floating, Icon, Suggestions};
+use crate::ui::{self, rect, Capsule, Choice, Floating, From, Icon, Suggestions, PLACE};
 use crate::{address, app, pages, scheme, store};
 
 #[cfg(feature = "selftest")]
@@ -22,13 +23,19 @@ use crate::{address, app, pages, scheme, store};
 pub mod selftest;
 
 pub const HOME: &str = "ferrite://home";
-const OBSERVED: [&str; 6] =
-    ["title", "URL", "loading", "estimatedProgress", "canGoBack", "canGoForward"];
+const OBSERVED: [&str; 8] =
+    ["underPageBackgroundColor", "themeColor", "title", "URL", "loading", "estimatedProgress", "canGoBack", "canGoForward"];
 
 pub struct Ivars {
     window: Retained<NSWindow>,
     web: Retained<WKWebView>,
     root: Retained<NSView>,
+    card: Retained<NSView>,
+    /// Where the next page comes in from, unless a swipe is already moving it.
+    entrance: Cell<Option<From>>,
+    fresh: Cell<bool>,
+    tint: RefCell<Option<Retained<NSColor>>>,
+    tint_turn: Rc<Cell<u32>>,
     capsule: Capsule,
     back: Retained<NSToolbarItem>,
     forward: Retained<NSToolbarItem>,
@@ -89,11 +96,13 @@ define_class!(
 
         #[unsafe(method(pageBack:))]
         fn page_back(&self, _: Option<&AnyObject>) {
+            self.ivars().entrance.set(Some(From { x: -46.0, alpha: 0.3, ..PLACE }));
             unsafe { self.ivars().web.goBack() };
         }
 
         #[unsafe(method(pageForward:))]
         fn page_forward(&self, _: Option<&AnyObject>) {
+            self.ivars().entrance.set(Some(From { x: 46.0, alpha: 0.3, ..PLACE }));
             unsafe { self.ivars().web.goForward() };
         }
 
@@ -139,7 +148,7 @@ define_class!(
             self.say(if added { "Bookmark added." } else { "Bookmark removed." });
             self.sync();
             if added {
-                self.ivars().capsule.star.bounce();
+                self.ivars().capsule.burst();
             }
         }
 
@@ -213,6 +222,12 @@ define_class!(
     unsafe impl NSWindowDelegate for Browser {
         #[unsafe(method(windowDidBecomeKey:))]
         fn became_key(&self, _: &NSNotification) {
+            let i = self.ivars();
+            // Coming back from another app isn't a change of tab.
+            if app::tab_changed(&i.window) {
+                let scale = if i.fresh.take() { 0.95 } else { 0.985 };
+                ui::spring(&i.card, From { y: -(1.0 - scale) * 200.0, scale, alpha: 0.4, ..PLACE });
+            }
             self.sync();
         }
 
@@ -355,6 +370,13 @@ define_class!(
                 WKNavigationResponsePolicy::Allow
             };
             decide.call((policy,));
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn committed(&self, web: &WKWebView, _nav: Option<&WKNavigation>) {
+            if let Some(from) = self.ivars().entrance.take() {
+                ui::spring(web, from);
+            }
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -631,6 +653,12 @@ impl Browser {
         let clicked = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
         let main_frame = unsafe { action.targetFrame() }.map_or(true, |f| unsafe { f.isMainFrame() });
 
+        // A back or forward we didn't start is a swipe, which moves by itself.
+        let entrance = &self.ivars().entrance;
+        if main_frame && entrance.get().is_none() && unsafe { action.navigationType() } != WKNavigationType::BackForward {
+            entrance.set(Some(From { y: -16.0, scale: 0.992, alpha: 0.35, ..PLACE }));
+        }
+
         match kind.as_str() {
             "http" | "https" | "file" => {}
             "about" | "data" | "blob" | "javascript" => return WKNavigationActionPolicy::Allow,
@@ -683,6 +711,7 @@ impl Browser {
             i.capsule.reload.show("arrow.clockwise", "Reload");
         }
         i.capsule.set_progress(loading, progress);
+        self.update_tint();
 
         let star = &i.capsule.star;
         if app::with_store(|s| s.is_bookmarked(&url)) {
@@ -704,6 +733,28 @@ impl Browser {
         };
         i.capsule.security.show(symbol, hint);
         i.capsule.security.view.setToolTip(Some(&NSString::from_str(hint)));
+    }
+
+    /// Gives the window a little of the page's own colour.
+    fn update_tint(&self) {
+        let i = self.ivars();
+        let color = RefCell::new(None);
+        i.window.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::StackBlock::new(|| {
+            let space = NSColorSpace::sRGBColorSpace();
+            // A colour the site chose counts for more than its background.
+            let (page, amount) = match unsafe { i.web.themeColor() } {
+                Some(color) => (color, 0.24),
+                None => (unsafe { i.web.underPageBackgroundColor() }, 0.08),
+            };
+            let page = page.colorUsingColorSpace(&space);
+            let base = NSColor::windowBackgroundColor().colorUsingColorSpace(&space);
+            color.replace(base.zip(page).and_then(|(b, p)| b.blendedColorWithFraction_ofColor(amount, &p)));
+        }));
+        let Some(color) = color.into_inner() else { return };
+        if i.tint.borrow().as_ref() != Some(&color) {
+            ui::tint_window(&i.window, &color, &i.tint_turn);
+            i.tint.replace(Some(color));
+        }
     }
 
     fn is_address(&self, note: &NSNotification) -> bool {
@@ -812,7 +863,7 @@ impl Browser {
 
     fn open_find(&self) {
         let page = self.ivars().root.frame().size;
-        self.ivars().find.show(rect(page.width - 372.0, page.height - 56.0, 360.0, 44.0));
+        self.ivars().find.show(rect(page.width - 380.0, page.height - 60.0, 360.0, 44.0));
         unsafe { self.ivars().find_field.selectText(None) };
     }
 
@@ -894,8 +945,8 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
     };
 
     let root = NSView::initWithFrame(NSView::alloc(mtm), frame);
-    web.setAutoresizingMask(ui::fill());
-    root.addSubview(&web);
+    let card = ui::page_card(&web, rect(8.0, 8.0, frame.size.width - 16.0, frame.size.height - 10.0), mtm);
+    root.addSubview(&card);
 
     let find = Floating::new(8.0, mtm);
     find.view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin);
@@ -934,6 +985,7 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
         root.addSubview(&floating.view);
     }
     window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setContentView(Some(&root));
     window.setInitialFirstResponder(Some(&web));
@@ -942,6 +994,11 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
         window,
         web,
         root,
+        card,
+        entrance: Cell::new(None),
+        fresh: Cell::new(true),
+        tint: RefCell::new(None),
+        tint_turn: Rc::new(Cell::new(0)),
         capsule: Capsule::new(mtm),
         back: ui::toolbar_item("back", "chevron.left", "Back", mtm),
         forward: ui::toolbar_item("forward", "chevron.right", "Forward", mtm),

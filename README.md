@@ -9,7 +9,8 @@ downloads are Rust.
 ![The start page, with iron filings lined up around a magnet](docs/start-page.png)
 
 See [how it compares with Chrome](docs/chrome-comparison.md) and
-[how the code works](docs/architecture.md).
+[how the code works](docs/architecture.md). The `servo` branch has an
+experimental version that draws pages with Servo instead of WebKit.
 
 ## Build and run
 
@@ -32,6 +33,7 @@ that Mac instead.
 - Tabs, including reopening closed tabs and restoring tabs at the next start
 - One bar for addresses and searches (Google), with suggestions from your
   bookmarks and history
+- Dark by default, websites included. **View > Dark Mode** switches it off
 - Bookmarks and history, with pages you can filter
 - Private windows, with separate cookies and no history
 - Downloads, saved to your Downloads folder without overwriting files

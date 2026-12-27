@@ -1,5 +1,6 @@
 const box = document.querySelector("input"), none = document.querySelector(".none");
 box.addEventListener("input", () => {
+  document.body.classList.add("filtering");
   const words = box.value.toLowerCase().split(/\s+/);
   let any = false;
   for (const section of document.querySelectorAll("section")) {

@@ -17,6 +17,7 @@ use crate::store::Store;
 thread_local! {
     static STORE: RefCell<Store> = RefCell::new(Store::open(Store::default_dir()));
     static TABS: RefCell<Vec<Retained<Browser>>> = const { RefCell::new(Vec::new()) };
+    static FRONT: std::cell::Cell<*const NSWindow> = const { std::cell::Cell::new(std::ptr::null()) };
     static CLOSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -36,6 +37,11 @@ pub fn remove(tab: &Browser) {
         let at = tabs.iter().position(|b| std::ptr::eq(&**b, tab));
         at.map(|at| tabs.remove(at))
     });
+}
+
+/// Notes the window now in front. False if it already was.
+pub fn tab_changed(window: &NSWindow) -> bool {
+    FRONT.with(|f| !std::ptr::eq(f.replace(window), window))
 }
 
 pub fn remember_closed(url: String) {
@@ -173,6 +179,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(toggleDarkMode:))]
+        fn toggle_dark(&self, item: &NSMenuItem) {
+            let settings = NSUserDefaults::standardUserDefaults();
+            settings.setBool_forKey(!settings.boolForKey(light_key()), light_key());
+            item.setState(apply_theme(self.mtm()));
+        }
+
         #[unsafe(method(openDownloads:))]
         fn open_downloads(&self, _: Option<&AnyObject>) {
             let home = std::env::var("HOME").unwrap_or_default();
@@ -181,6 +194,20 @@ define_class!(
         }
     }
 );
+
+/// Set when the user turns dark mode off. Unset at first, so dark is the default.
+fn light_key() -> &'static NSString {
+    ns_string!("LightMode")
+}
+
+/// Websites follow this too. Returns the state for the menu's tick.
+fn apply_theme(mtm: MainThreadMarker) -> NSControlStateValue {
+    let light = NSUserDefaults::standardUserDefaults().boolForKey(light_key());
+    // SAFETY: AppKit always provides these names.
+    let name = unsafe { if light { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
+    NSApplication::sharedApplication(mtm).setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    if light { NSControlStateValueOff } else { NSControlStateValueOn }
+}
 
 pub fn run() {
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
@@ -244,6 +271,7 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
             ("Zoom Out", sel!(zoomPageOut:), "-"),
             ("Actual Size", sel!(zoomPageReset:), "0"),
             line,
+            ("Dark Mode", sel!(toggleDarkMode:), ""),
             ("Enter Full Screen", sel!(toggleFullScreen:), ""),
         ]),
         ("History", vec![
@@ -273,12 +301,15 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
             } else {
                 // SAFETY: each action takes one sender argument.
-                unsafe {
+                let item = unsafe {
                     menu.addItemWithTitle_action_keyEquivalent(
                         &NSString::from_str(name),
                         Some(action),
                         &NSString::from_str(key),
-                    );
+                    )
+                };
+                if action == sel!(toggleDarkMode:) {
+                    item.setState(apply_theme(mtm));
                 }
             }
         }

@@ -35,11 +35,14 @@ removes itself from the list when its window closes.
 ## Look and motion
 
 Ferrite is a magnetic ceramic, so the start page is a field of iron filings that
-lines up with the pointer. It stops drawing when nothing moves. The rest is kept
-plain: greys, and a magnet's blue and red.
+lines up with the pointer. It stops drawing when nothing moves. The colours are
+greys, and a magnet's blue and red. The page sits on a raised card, and the
+window takes on a little of the page's own colour.
 
-Animations only answer something you did, and go through `ui::animate`, which
-makes them instant when Reduce Motion is on. The find bar, messages and
+Animations answer something you did. `ui::spring` moves only a view's picture,
+so clicks and layout are right from the first frame, and `ui::animate` changes
+real sizes and positions. Both skip the motion when Reduce Motion is on. WebKit
+pauses hidden windows, so built-in pages play their entrance only when visible. The find bar, messages and
 suggestions are `ui::Floating` panels, so opening one never moves the page.
 
 ## Decisions worth knowing
