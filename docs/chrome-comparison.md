@@ -21,8 +21,8 @@ WebKit, which comes with macOS and also powers Safari. So:
 | | Ferrite | Chrome |
 | --- | --- | --- |
 | Engine | WebKit, from macOS | Blink and V8, included |
-| Size on the Mac it was built on | about 0.7 MB | about 1.5 GB |
-| Own code | about 3,900 lines of Rust | millions of lines, mostly C++ |
+| Size on the Mac it was built on | about 0.9 MB | about 1.5 GB |
+| Own code | about 3,800 lines of Rust | millions of lines, mostly C++ |
 | Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
 | Updates | rebuild it yourself | automatic |
 | Tabs, bookmarks, history, find, zoom | yes | yes |
