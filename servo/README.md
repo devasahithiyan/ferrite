@@ -1,7 +1,11 @@
 # Ferrite with Servo
 
-The default Ferrite. [Servo](https://servo.org) draws the pages. `../bundle.sh`
-builds the app.
+An experiment: Ferrite with pages drawn by [Servo](https://servo.org), a browser
+engine written in Rust, instead of WebKit. Use the main Ferrite for everyday
+browsing.
+
+`../bundle-servo.sh` builds `Ferrite Servo.app`. You need
+[rustup](https://rustup.rs), which picks the Rust version in `rust-toolchain.toml`.
 
 ![Wikipedia drawn by Servo](screenshot.png)
 
@@ -20,7 +24,8 @@ results sitting under its sidebar, and YouTube's results staying hidden.
 ## What doesn't
 
 - **No video or audio.** This build has no media support, and Servo lacks the
-  streaming feature (Media Source Extensions) that YouTube uses
+  streaming feature (Media Source Extensions) that YouTube uses. That is
+  [being worked on](https://github.com/servo/servo/issues/22416)
 - No downloads, private windows, find on page or colour pickers
 - It can't be the default browser, and pages can't use the camera or microphone
 - Some sites look wrong. On Wikipedia some icons are solid squares, and icons are

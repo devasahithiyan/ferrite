@@ -1,9 +1,9 @@
 # How Ferrite works
 
-There are two apps in this repository. The default one draws pages with Servo,
-and [its own page](../servo/README.md#code) lists its files. This page describes
-the WebKit version and the parts they share: `ui.rs`, `address.rs`, `store.rs`
-and `pages.rs`.
+There are two apps in this repository. This page describes the main one,
+which draws pages with WebKit. The experimental Servo version has
+[its own page](../servo/README.md#code) and shares `ui.rs`, `address.rs`, `store.rs`
+and `pages.rs` with it.
 
 Ferrite calls Apple's AppKit and WebKit directly through the `objc2` crates.
 There is no JavaScript interface layer and no cross-platform toolkit.

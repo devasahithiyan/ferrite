@@ -1,42 +1,41 @@
 # Ferrite
 
-A small web browser for macOS, written in Rust. [Servo](https://servo.org),
-a browser engine also written in Rust, draws the pages.
+A small web browser for macOS, written in Rust. WebKit, the engine built into
+macOS, draws the pages. The window, tabs, address bar, history, bookmarks and
+downloads are Rust.
 
 ![Ferrite showing a Wikipedia article](docs/screenshot.png)
 
 ![The start page, with iron filings lined up around a magnet](docs/start-page.png)
 
 See [how it compares with Chrome](docs/chrome-comparison.md) and
-[how the code works](docs/architecture.md).
-
-**Servo is young.** Some sites look wrong or don't work, and pages are not
-sandboxed. Use another browser for banking and important accounts. A
-[WebKit version](#the-webkit-version) is included too.
+[how the code works](docs/architecture.md). An experimental
+[Servo version](servo/README.md) draws pages with a Rust engine instead.
 
 ## Build and run
 
-You need macOS 14 or later, Xcode or its command line tools, and
-[rustup](https://rustup.rs), which picks the right Rust version for Servo.
+You need macOS 14 or later, Xcode or its command line tools, and Rust 1.73 or
+later.
 
 ```sh
 ./bundle.sh          # builds Ferrite.app
 open Ferrite.app
 ```
 
-The first build compiles all of Servo. On an 8 GB Apple silicon Mac it took more
-than ten minutes and about 5 GB of disk space. Later builds take seconds.
-
 To install it, drag `Ferrite.app` into Applications. It is signed for local use
 only, so a copy sent to another Mac will be blocked by Gatekeeper. Build it on
 that Mac instead.
 
-### The WebKit version
+`cargo run -- example.com` runs it without packaging.
 
-`./bundle-webkit.sh` builds `Ferrite WebKit.app`, which uses the engine built
-into macOS. It builds quickly with Rust 1.73 or later, is under 1 MB, works with
-more sites, and adds downloads, private windows, find on page and WebKit's Web
-Inspector. Both versions share history and bookmarks.
+### The Servo version
+
+`./bundle-servo.sh` builds `Ferrite Servo.app`, which draws pages with
+[Servo](https://servo.org), a browser engine written in Rust. It's for trying
+out, not everyday browsing: it can't play video, some sites look wrong, and pages
+aren't sandboxed. [Read more](servo/README.md) before building it. The first
+build takes more than ten minutes and about 5 GB. Both versions share history
+and bookmarks.
 
 ## Features
 
@@ -45,23 +44,24 @@ Inspector. Both versions share history and bookmarks.
   bookmarks and history
 - Dark by default, websites included. **View > Dark Mode** switches it off
 - Bookmarks and history, with pages you can filter
-- Page zoom and full screen
+- Private windows, with separate cookies and no history
+- Downloads, saved to your Downloads folder without overwriting files
+- Find on page, page zoom, full screen, swipe to go back
 - Pop-ups blocked unless you clicked something
-
-Missing for now: video and audio, downloads, private windows, find on page and colour pickers.
-See [what doesn't work with Servo](servo/README.md#what-doesnt).
+- WebKit's Web Inspector, from the right-click menu
 
 ## Shortcuts
 
 | Keys | Action |
 | --- | --- |
 | ⌘T, ⌘W, ⇧⌘T | New tab, close tab, reopen closed tab |
-| ⌘N | New window |
+| ⌘N, ⇧⌘N | New window, new private window |
 | ⌘L | Go to the address bar |
 | ↑, ↓, Return | Choose a suggestion |
 | ⌘1 to ⌘8, ⌘9 | Go to that tab, go to the last tab |
 | ⌘[, ⌘] | Back, forward |
 | ⌘R | Reload |
+| ⌘F, ⌘G, ⇧⌘G | Find, next match, previous match |
 | ⌘+, ⌘-, ⌘0 | Zoom in, zoom out, actual size |
 | ⌘D, ⇧⌘B | Bookmark this page, show bookmarks |
 | ⌘Y, ⇧⌘H | Show history, home page |
@@ -71,25 +71,22 @@ See [what doesn't work with Servo](servo/README.md#what-doesnt).
 
 History, bookmarks and open tabs are plain text files in
 `~/Library/Application Support/Ferrite`. They are not encrypted and never leave
-your Mac. Cookies are in its `Servo` folder, also unencrypted. **Ferrite > Clear
+your Mac. WebKit stores cookies and caches separately. **Ferrite > Clear
 Browsing Data** deletes history, cookies and caches, and keeps bookmarks.
 
 Set `FERRITE_DATA_DIR` to keep the text files somewhere else.
 
-To use another search engine, change `SEARCH` and `SEARCH_NAME` in
-`src/address.rs` and rebuild.
+To use another search engine, change `SEARCH` and `SEARCH_NAME` in `src/address.rs` and rebuild.
 
 ## Tests
 
 ```sh
-cargo test    # logic
-(cd servo && FERRITE_DATA_DIR=/tmp/ferrite cargo run --release --features selftest)
+cargo test                                                   # logic
+FERRITE_DATA_DIR=/tmp/ferrite cargo run --features selftest  # the real window
 ```
 
-The second one opens the browser, uses it for about 40 seconds, prints a result
-for each step and quits. Its last steps need an internet connection. To test the
-WebKit version, run `FERRITE_DATA_DIR=/tmp/webkit cargo run --features selftest`
-in the main folder.
+The second one opens the browser, uses it for about half a minute, prints a
+result for each step and quits. Its last step needs an internet connection.
 
 ## License
 
