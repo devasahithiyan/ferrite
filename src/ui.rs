@@ -715,6 +715,7 @@ pub fn library_item(mtm: MainThreadMarker) -> Retained<NSToolbarItem> {
         ("Bookmarks", sel!(showBookmarks:)),
         ("History", sel!(showHistory:)),
         ("Downloads", sel!(openDownloads:)),
+        ("Passwords", sel!(openPasswords:)),
         ("Allow Ads on This Site", sel!(toggleAdsHere:)),
         ("Find on Page…", sel!(showFind:)),
         ("New Private Window", sel!(newPrivateWindow:)),

@@ -13,6 +13,8 @@ There is no JavaScript interface layer and no cross-platform toolkit.
 | `src/app.rs` | Menus, shared state, starting and quitting |
 | `src/browser.rs` | One tab: toolbar, page, dialogs |
 | `src/downloads.rs` | Saving files, and the downloads page |
+| `src/passwords.rs` | Offering to save and fill in passwords, and the passwords page. `passwords.js` watches the forms |
+| `src/keychain.rs` | Reads and writes the Keychain |
 | `src/blocker.rs` | The ad blocker's rules, built from `blocklist.txt` |
 | `src/ui.rs` | The toolbar pieces, floating panels and animations |
 | `src/address.rs` | Decides whether typed text is an address or a search |
@@ -57,8 +59,13 @@ suggestions are `ui::Floating` panels, so opening one never moves the page.
 - **Built-in pages are protected.** They show your history, so `policy` and
   `scheme.rs` both refuse to load them inside a website. Stored text is escaped,
   and only web and file addresses become links.
-- **Links on the downloads page carry a key** that changes at every start, so a
-  website can't make one that opens or removes a file.
+- **Passwords stay away from pages.** `passwords.js` runs in its own WebKit world,
+  which page scripts can't see or send messages from. The site comes from WebKit,
+  not the page. A password is sent only after a click in Ferrite's own window, and
+  the script checks the host again first, in case the frame has moved. The
+  passwords page never contains one.
+- **Links on the downloads and passwords pages carry a key** that changes at every start, so a
+  website can't make one that opens a file or deletes a password.
 - **Open tabs are saved a second after they change**, not only when quitting.
 - **WebKit blocks the ads itself**, from rules it compiles at start. Tabs open
   once the rules are ready. Your own visits are never blocked, only what a page

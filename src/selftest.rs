@@ -8,10 +8,20 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 
 use crate::downloads::downloads_dir;
+use crate::keychain;
 
 type Step = (&'static str, Box<dyn Fn() -> bool>);
 
 const EMBED: &str = "<title>blocked</title><iframe src=ferrite://history onload=\"try{if(this.contentWindow.location.href!='about:blank')document.title='LEAK'}catch(e){document.title='LEAK'}\"></iframe>";
+
+const PASSWORDS_START: &str = "remove passwords left by a stopped test";
+const PASSWORDS_END: &str = "remove test passwords";
+/// Awkward on purpose.
+const PASSWORD: &str = "p\"4's \\ é<b>";
+const LOGIN: &str = "<title>Sign in</title><form method=post action=/welcome><input id=u name=u autocomplete=username><input id=p name=p type=password><button id=go>Sign in</button></form>";
+
+/// Each field is inside its own web component, as on Reddit.
+const PARTS: &str = "<title>Parts</title><x-f></x-f><x-f></x-f><script>document.querySelectorAll('x-f').forEach((e, n) => e.attachShadow({mode: 'open'}).innerHTML = n ? '<input type=password>' : '<input autocomplete=username>'); const part = n => document.querySelectorAll('x-f')[n].shadowRoot.querySelector('input')</script>";
 
 const ADS: &str = "<title>clean</title><script>document.write('<script src=http://localhost:' + location.port + '/ad.js><\\/script>')</script>";
 
@@ -35,6 +45,10 @@ fn serve(listener: TcpListener) {
                     }
                     return;
                 }
+                "/login" | "/login-again" => ("", LOGIN),
+                "/parts" => ("", PARTS),
+                "/framed" => ("", "<title>Framed</title><iframe src=/login></iframe>"),
+                "/welcome" => ("", "<title>Welcome</title><h1>You're signed in</h1>"),
                 "/secret" => ("", "<title>Secret</title><h1>Private visit</h1>"),
                 "/embed" => ("", EMBED),
                 "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "hello"),
@@ -95,6 +109,22 @@ fn check(code: &str) {
 
 fn at_page(name: &str) -> bool {
     now().url().ends_with(name) && !unsafe { now().ivars().web.isLoading() }
+}
+
+fn sign_in(user: &str, password: &str, to: &str) -> bool {
+    js(&format!("u.value = {user:?}; p.value = {password:?}; document.forms[0].action = '{to}'; go.click()"))
+}
+
+/// Whether the password strip is showing this.
+fn asks(text: &str) -> bool {
+    let panel = now();
+    let panel = panel.passwords();
+    panel.strip.is_open() && panel.question().contains(text)
+}
+
+fn forget_test_passwords() -> bool {
+    // The self-test has its own part of the Keychain, so these are all its own.
+    keychain::accounts().iter().all(|(site, user)| keychain::delete(site, user)) && keychain::accounts().is_empty()
 }
 
 /// Ends the page's own process, as a real crash would.
@@ -162,6 +192,8 @@ fn steps(site: String) -> Vec<Step> {
         let typed = format!("{}/{page}", site.trim_start_matches("http://"));
         move || enter(&typed)
     };
+    let host = site.trim_start_matches("http://").to_string();
+    let other = site.replace("127.0.0.1", "localhost");
     vec![
         s("  starts on the home page", || at(HOME) && app::tabs().len() == 1),
         s("  address bar is ready for typing", || {
@@ -236,6 +268,101 @@ fn steps(site: String) -> Vec<Step> {
         s("  open tabs are already saved", || app::with_store(|s| s.session()).last().map_or(false, |u| u.ends_with("/crash"))),
         s("back to page one", go("one")),
         s("  arrives", is_at("one")),
+        s(PASSWORDS_START, forget_test_passwords),
+        s("sign-in page", go("login")),
+        s("  arrives", is_at("login")),
+        s("  page can't see the password script", || { check("typeof fillSignIn == 'undefined' && !(window.webkit && webkit.messageHandlers && webkit.messageHandlers.passwords)"); now().title() == "true" }),
+        s("sign in", || sign_in("deva", PASSWORD, "/welcome")),
+        s("  offers to save", || asks("Save the password for deva on 127.0.0.1")),
+        s("(let it settle)", || true),
+        s("picture: save password", || shot("save")),
+        s("  nothing is saved yet", || keychain::accounts().is_empty()),
+        s("save it", || menu(sel!(acceptPassword:))),
+        s("  is in the Keychain", { let host = host.clone(); move || keychain::password(&host, "deva").as_deref() == Some(PASSWORD) }),
+        s("sign-in page again", go("login")),
+        s("  arrives", is_at("login")),
+        s("click in the name field", || js("u.focus()")),
+        s("  offers to fill in", || asks("Sign in to 127.0.0.1")),
+        s("(let it settle)", || true),
+        s("picture: fill in", || shot("fill")),
+        s("  nothing is filled in yet", || { check("p.value + u.value == ''"); now().title() == "true" }),
+        s("fill it in", || menu(sel!(acceptPassword:))),
+        s("  fills both", || { check(&format!("u.value == 'deva' && p.value == {PASSWORD:?}")); now().title() == "true" }),
+        s("same password again", || js("go.click()")),
+        s("  arrives", || now().title() == "Welcome"),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("  doesn't ask", || !now().passwords().strip.is_open()),
+        s("sign-in form in a frame", go("framed")),
+        s("  arrives", is_at("framed")),
+        s("click in it", || js("frames[0].document.querySelector('#u').focus()")),
+        s("  offers to fill in", || asks("Sign in to 127.0.0.1")),
+        s("fill it in", || menu(sel!(acceptPassword:))),
+        s("  fills the frame", || { check(&format!("frames[0].document.querySelector('#p').value == {PASSWORD:?}")); now().title() == "true" }),
+        s("sign-in form made of web components", go("parts")),
+        s("  arrives", is_at("parts")),
+        s("click in it", || js("part(0).focus()")),
+        s("  offers to fill in", || asks("Sign in to 127.0.0.1")),
+        s("fill it in", || menu(sel!(acceptPassword:))),
+        s("  fills both", || { check(&format!("part(0).value == 'deva' && part(1).value == {PASSWORD:?}")); now().title() == "true" }),
+        s("another site", { let other = other.clone(); move || enter(&format!("{other}/login")) }),
+        s("  arrives", { let other = other.clone(); move || at(&format!("{other}/login")) }),
+        s("click in the name field", || js("u.focus()")),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("  isn't offered the password", || !now().passwords().strip.is_open()),
+        s("fill in the wrong site", { let host = host.clone(); move || crate::passwords::fill_in_page(&now().ivars().web, &host, "deva", "wrong place") }),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("  is refused by the page script", || { check("p.value + u.value == ''"); now().title() == "true" }),
+        s("fill in the right site", { let other = other.trim_start_matches("http://").to_string(); move || crate::passwords::fill_in_page(&now().ivars().web, &other, "deva", "right place") }),
+        s("  works, so that check means something", || { check("p.value == 'right place'"); now().title() == "true" }),
+        s("sign-in page", go("login")),
+        s("  arrives", is_at("login")),
+        s("wrong password", || sign_in("deva", "mistake", "/login-again")),
+        s("  asks again", is_at("login-again")),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("  doesn't offer to save it", || !asks("password")),
+        s("changed password", || sign_in("deva", "new one", "/welcome")),
+        s("  offers to update", || asks("Update the password for deva")),
+        s("update it", || menu(sel!(acceptPassword:))),
+        s("  is changed", { let host = host.clone(); move || keychain::password(&host, "deva").as_deref() == Some("new one") && keychain::accounts().len() == 1 }),
+        s("sign-in page", go("login")),
+        s("  arrives", is_at("login")),
+        s("sign in without leaving the page", || js("document.forms[0].onsubmit = e => { e.preventDefault(); setTimeout(() => e.target.remove(), 300) }; u.value = 'sam'; p.value = 'x'; go.click()")),
+        s("  offers to save", || asks("Save the password for sam")),
+        s("never for this site", || menu(sel!(neverPassword:))),
+        s("sign-in page", go("login")),
+        s("  arrives", is_at("login")),
+        s("sign in", || sign_in("sam", "x", "/welcome")),
+        s("  arrives", || now().title() == "Welcome"),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("  doesn't ask", || !now().passwords().strip.is_open()),
+        s("passwords page", || menu(sel!(openPasswords:))),
+        s("  lists it without the password", || at("ferrite://passwords") && { check("document.querySelectorAll('li').length == 2 && document.body.innerText.includes('deva') && !document.documentElement.outerHTML.includes('new one')"); now().title() == "true" }),
+        s("picture: passwords", || shot("passwords")),
+        s("ask again for that site", || js("[...document.links].find(a => a.textContent == 'Ask again').click()")),
+        s("  leaves the list", || { check("document.querySelectorAll('li').length == 1"); now().title() == "true" }),
+        s(PASSWORDS_END, forget_test_passwords),
+        s("back to page one", go("one")),
+        s("  arrives", is_at("one")),
         s("close tab", || menu(sel!(performClose:)) || { now().window().performClose(None); true }),
         s("  one left", || app::tabs().len() == 1),
         s("reopen closed tab", || menu(sel!(reopenTab:))),
@@ -277,6 +404,16 @@ fn steps(site: String) -> Vec<Step> {
         s("  arrives", is_at("secret")),
         s("  isn't in history", || app::with_store(|s| s.history.iter().all(|e| !e.url.contains("secret")))),
         s("picture: private", || shot("private")),
+        s("sign-in page", go("login")),
+        s("  arrives", is_at("login")),
+        s("sign in", || sign_in("sam", "x", "/welcome")),
+        s("  arrives", || now().title() == "Welcome (Private)" || now().title() == "Welcome"),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("(let it settle)", || true),
+        s("  doesn't offer to save", || !now().passwords().strip.is_open()),
         s("close private window", || { now().window().performClose(None); true }),
         s("  closes", || !now().is_private()),
         s("real site", || enter("en.wikipedia.org/wiki/Rust_(programming_language)")),
@@ -287,12 +424,18 @@ fn steps(site: String) -> Vec<Step> {
 }
 
 pub fn start() {
-    let dir = std::env::var("FERRITE_DATA_DIR").expect("set FERRITE_DATA_DIR for the self-test");
-    // Keeps the test download out of the real Downloads folder.
-    std::env::set_var("HOME", &dir);
+    std::env::var("FERRITE_DATA_DIR").expect("set FERRITE_DATA_DIR for the self-test");
     std::fs::create_dir_all(downloads_dir()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let steps = steps(format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port()));
+    let mut steps = steps(format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port()));
+    // FERRITE_PART=passwords runs only those checks, and =rest all the others.
+    let find = |name| steps.iter().position(|s| s.0 == name).unwrap();
+    let passwords = find(PASSWORDS_START)..find(PASSWORDS_END) + 1;
+    match std::env::var("FERRITE_PART").as_deref() {
+        Ok("passwords") => steps = steps.drain(passwords).collect(),
+        Ok("rest") => drop(steps.drain(passwords)),
+        _ => {}
+    }
     std::thread::spawn(move || serve(listener));
 
     let (next, failed, tries) = (Cell::new(0), Cell::new(0), Cell::new(0));

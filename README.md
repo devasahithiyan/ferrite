@@ -45,6 +45,7 @@ and bookmarks.
 - One bar for addresses and searches (Google), with suggestions from your
   bookmarks and history
 - Dark by default, websites included. **View > Dark Mode** switches it off
+- Saved passwords, kept in your Mac's Keychain
 - Bookmarks and history, with pages you can filter
 - Private windows, with separate cookies and no history
 - Downloads, with a list that shows progress and lets you cancel, open or find a
@@ -80,13 +81,29 @@ line. It's short and written for Ferrite, so it catches the big ad networks but
 less than uBlock Origin does. It doesn't stop video ads on YouTube or ads a site
 serves itself, and some blocked ads leave an empty box.
 
+## Saved passwords
+
+After you sign in to a site, Ferrite offers to save the password. When you next
+click in an empty sign-in field there, it offers to fill it in. Nothing is filled
+in until you agree, and only on the exact host it was saved for, over an encrypted
+connection. Private windows never offer to save.
+
+**⋯ > Passwords** lists them, and lets you copy or delete one. Copying asks for
+Touch ID or your Mac's password.
+
+They're ordinary Keychain entries named "Ferrite", so other software you allow
+can read them too. Ferrite is signed for local use only, so after each rebuild
+macOS asks before giving it a password it saved earlier. Choose **Always Allow**.
+
 ## Your data
 
 History, bookmarks, the downloads list and open tabs are plain text files in
 `~/Library/Application Support/Ferrite`. They are not encrypted and never leave
-your Mac. WebKit stores cookies and caches separately. **Ferrite > Clear
+your Mac. Passwords are never in them, but `never-save.tsv` lists sites you chose
+not to save one for. WebKit stores cookies and caches separately. **Ferrite > Clear
 Browsing Data** deletes history, cookies and
-caches, empties the downloads list, and keeps bookmarks and downloaded files.
+caches, empties the downloads list, and keeps bookmarks, passwords and
+downloaded files.
 
 Set `FERRITE_DATA_DIR` to keep the text files somewhere else.
 
@@ -99,8 +116,11 @@ cargo test                                                   # logic
 FERRITE_DATA_DIR=/tmp/ferrite cargo run --features selftest  # the real window
 ```
 
-The second one opens the browser, uses it for under a minute, prints a
+The second one opens the browser, uses it for about a minute and a half, prints a
 result for each step and quits. Its last step needs an internet connection.
+To halve the time, run it twice at once, with `FERRITE_PART=passwords` and
+`FERRITE_PART=rest`, each with its own folder. It uses its own Keychain entries
+and deletes them afterwards.
 
 ## License
 

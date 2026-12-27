@@ -16,7 +16,7 @@ use objc2_foundation::*;
 use objc2_web_kit::*;
 
 use crate::ui::{self, rect, Capsule, Choice, Floating, From, Icon, Suggestions, PLACE};
-use crate::{address, app, blocker, downloads, pages, scheme, store};
+use crate::{address, app, blocker, downloads, pages, passwords, scheme, store};
 
 #[cfg(feature = "selftest")]
 #[path = "selftest.rs"]
@@ -45,6 +45,7 @@ pub struct Ivars {
     find: Floating,
     find_field: Retained<NSTextField>,
     find_result: Retained<NSTextField>,
+    passwords: passwords::Panel,
     toast: Floating,
     status: Retained<NSTextField>,
     private: bool,
@@ -186,6 +187,23 @@ define_class!(
         #[unsafe(method(findPrevious:))]
         fn find_previous(&self, _: Option<&AnyObject>) {
             self.find(true);
+        }
+
+        #[unsafe(method(acceptPassword:))]
+        fn accept_password(&self, _: Option<&AnyObject>) {
+            if let Some(message) = self.ivars().passwords.accept(&self.ivars().web) {
+                self.say(&message);
+            }
+        }
+
+        #[unsafe(method(neverPassword:))]
+        fn never_password(&self, _: Option<&AnyObject>) {
+            self.ivars().passwords.never();
+        }
+
+        #[unsafe(method(dismissPassword:))]
+        fn dismiss_password(&self, _: Option<&AnyObject>) {
+            self.ivars().passwords.dismiss();
         }
 
         #[unsafe(method(selectTabNumber:))]
@@ -384,6 +402,7 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn committed(&self, web: &WKWebView, _nav: Option<&WKNavigation>) {
+            self.ivars().passwords.page_changed();
             if let Some(from) = self.ivars().entrance.take() {
                 ui::spring(web, from);
             }
@@ -649,7 +668,7 @@ impl Browser {
             "http" | "https" | "file" => {}
             "about" | "data" | "blob" | "javascript" => return WKNavigationActionPolicy::Allow,
             // Built-in pages show history, so websites may not embed them.
-            "ferrite" if main_frame && downloads::act(&text) => return WKNavigationActionPolicy::Cancel,
+            "ferrite" if main_frame && (downloads::act(&text) || passwords::act(&text, self.mtm())) => return WKNavigationActionPolicy::Cancel,
             "ferrite" if main_frame => return WKNavigationActionPolicy::Allow,
             "mailto" | "tel" | "facetime" | "sms" if clicked => {
                 NSWorkspace::sharedWorkspace().openURL(&url);
@@ -846,6 +865,14 @@ impl Browser {
         }
     }
 
+    pub fn passwords(&self) -> &passwords::Panel {
+        &self.ivars().passwords
+    }
+
+    pub fn shows(&self, web: &WKWebView) -> bool {
+        ptr::eq(&*self.ivars().web, web)
+    }
+
     pub fn reload(&self) {
         unsafe { self.ivars().web.reload() };
     }
@@ -912,6 +939,7 @@ fn new_configuration(private: bool, mtm: MainThreadMarker) -> Retained<WKWebView
         let handler = scheme::Pages::new(mtm);
         config.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), ns_string!("ferrite"));
         blocker::attach(&config.userContentController());
+        passwords::watch(&config.userContentController(), mtm);
         let prefs = config.preferences();
         prefs.setElementFullscreenEnabled(true);
         // Blocks pop-ups that aren't the result of a click.
@@ -987,7 +1015,8 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
     toast.body.addSubview(&status);
 
     let suggestions = Suggestions::new(mtm);
-    for floating in [&find, &toast, &suggestions.panel] {
+    let passwords = passwords::Panel::new(mtm);
+    for floating in [&find, &passwords.strip, &toast, &suggestions.panel] {
         root.addSubview(&floating.view);
     }
     window.setToolbarStyle(NSWindowToolbarStyle::Unified);
@@ -1014,6 +1043,7 @@ fn build_views(config: &WKWebViewConfiguration, private: bool, mtm: MainThreadMa
         find,
         find_field,
         find_result,
+        passwords,
         toast,
         status,
         private,

@@ -12,7 +12,7 @@ use objc2_web_kit::WKWebsiteDataStore;
 
 use crate::browser::{Browser, HOME};
 use crate::store::Store;
-use crate::{blocker, downloads};
+use crate::{blocker, downloads, passwords};
 
 // All UI code runs on the main thread, so its state can live there.
 thread_local! {
@@ -102,10 +102,19 @@ fn open_first_tabs(mtm: MainThreadMarker) {
     save_tabs_later();
 }
 
+/// Shows a short message in the front tab.
+pub fn say(message: &str) {
+    if let Some(tab) = MainThreadMarker::new().and_then(current) {
+        tab.say(message);
+    }
+}
+
+/// The tab in front, or the last one that was if another app is in use.
 pub fn current(mtm: MainThreadMarker) -> Option<Retained<Browser>> {
     let app = NSApplication::sharedApplication(mtm);
-    let window = app.keyWindow().or_else(|| app.mainWindow())?;
-    tabs().into_iter().find(|b| std::ptr::eq(b.window(), &*window))
+    let front = app.keyWindow().or_else(|| app.mainWindow());
+    let front = front.map_or(FRONT.with(|f| f.get()), |w| Retained::as_ptr(&w));
+    tabs().into_iter().find(|b| std::ptr::eq(b.window(), front))
 }
 
 define_class!(
@@ -210,7 +219,7 @@ define_class!(
             let alert = NSAlert::new(self.mtm());
             alert.setMessageText(ns_string!("Clear history and website data?"));
             alert.setInformativeText(ns_string!(
-                "This deletes your history, cookies and cached files, and signs you out of websites. It also empties the downloads list. Bookmarks and downloaded files are kept. You can't undo this."
+                "This deletes your history, cookies and cached files, and signs you out of websites. It also empties the downloads list. Bookmarks, saved passwords and downloaded files are kept. You can't undo this."
             ));
             alert.addButtonWithTitle(ns_string!("Clear"));
             alert.addButtonWithTitle(ns_string!("Cancel"));
@@ -245,10 +254,12 @@ define_class!(
 
         #[unsafe(method(openDownloads:))]
         fn open_downloads(&self, _: Option<&AnyObject>) {
-            match current(self.mtm()) {
-                Some(tab) => tab.load(downloads::URL),
-                None => Browser::open(downloads::URL, false, None, true),
-            }
+            open_page(downloads::URL, self.mtm());
+        }
+
+        #[unsafe(method(openPasswords:))]
+        fn open_passwords(&self, _: Option<&AnyObject>) {
+            open_page(passwords::URL, self.mtm());
         }
 
         #[unsafe(method(toggleBlocker:))]
@@ -290,6 +301,14 @@ define_class!(
     }
 );
 
+/// Shows a built-in page in the front tab, or in a new window without one.
+fn open_page(url: &str, mtm: MainThreadMarker) {
+    match current(mtm) {
+        Some(tab) => tab.load(url),
+        None => Browser::open(url, false, None, true),
+    }
+}
+
 /// Set when the user turns dark mode off. Unset at first, so dark is the default.
 fn light_key() -> &'static NSString {
     ns_string!("LightMode")
@@ -328,6 +347,7 @@ fn build_menus(app: &NSApplication, mtm: MainThreadMarker) {
         ("Ferrite", vec![
             ("About Ferrite", sel!(orderFrontStandardAboutPanel:), ""),
             line,
+            ("Passwords", sel!(openPasswords:), ""),
             ("Clear Browsing Data…", sel!(clearBrowsingData:), ""),
             line,
             ("Hide Ferrite", sel!(hide:), "h"),

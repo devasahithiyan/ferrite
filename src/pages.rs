@@ -14,6 +14,23 @@ const ARRIVE: &str = "if(!document.hidden){document.body.classList.add('arrive')
     document.querySelectorAll('h1,h2,p,li,.button').forEach((e,n)=>e.style.setProperty('--n',Math.min(n,14)))}";
 const FILTER: &str = include_str!("filter.js");
 
+thread_local! {
+    /// In every link that does something, so a website can't make its own.
+    static KEY: u64 = RandomState::new().build_hasher().finish();
+}
+
+/// A link on a built-in page that does something instead of going somewhere.
+pub fn command_link(page: &str, verb: &str, id: usize, text: &str) -> String {
+    KEY.with(|k| format!("<a href='{page}/{verb}/{id}?{k:x}'>{text}</a>"))
+}
+
+/// What such a link asks for, if `url` is one that `page` made.
+pub fn command<'a>(url: &'a str, page: &str) -> Option<(&'a str, usize)> {
+    let rest = url.strip_prefix(page)?.strip_prefix('/')?;
+    let (verb, id) = KEY.with(|k| rest.strip_suffix(&format!("?{k:x}")))?.split_once('/')?;
+    Some((verb, id.parse().ok()?))
+}
+
 /// `script` runs under a nonce, so nothing else on the page can.
 pub fn page(title: &str, class: &str, body: &str, script: &str) -> String {
     let nonce = RandomState::new().build_hasher().finish();
@@ -164,6 +181,17 @@ pub fn error(url: &str, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_need_the_key() {
+        let key = KEY.with(|k| *k);
+        assert_eq!(command("ferrite://a", "ferrite://a"), None);
+        assert_eq!(command("ferrite://a/open/1", "ferrite://a"), None);
+        assert_eq!(command("ferrite://a/open/1?0", "ferrite://a"), None);
+        assert_eq!(command(&format!("https://a/open/1?{key:x}"), "ferrite://a"), None);
+        assert_eq!(command(&format!("ferrite://b/open/1?{key:x}"), "ferrite://a"), None);
+        assert_eq!(command(&format!("ferrite://a/open/1?{key:x}"), "ferrite://a"), Some(("open", 1)));
+    }
 
     #[test]
     fn page_text_is_escaped_and_scripts_are_not_linked() {

@@ -22,7 +22,7 @@ WebKit, which comes with macOS and also powers Safari. So:
 | --- | --- | --- |
 | Engine | WebKit, from macOS | Blink and V8, included |
 | Size on the Mac it was built on | about 0.9 MB | about 1.5 GB |
-| Own code | about 3,800 lines of Rust | millions of lines, mostly C++ |
+| Own code | about 4,600 lines of Rust | millions of lines, mostly C++ |
 | Platforms | macOS 14 or later | macOS, Windows, Linux, ChromeOS, Android, iOS |
 | Updates | rebuild it yourself | automatic |
 | Tabs, bookmarks, history, find, zoom | yes | yes |
@@ -34,7 +34,8 @@ WebKit, which comes with macOS and also powers Safari. So:
 | Address bar suggestions | from bookmarks and history | also from the web |
 | Default search | Google, changed in code | Google, changed in settings |
 | Extensions | no | yes |
-| Saved passwords and autofill | no | yes |
+| Saved passwords | in the Mac's Keychain | in Chrome or a Google account |
+| Addresses and cards filled in | no | yes |
 | Passkeys | no, needs permission from Apple | yes |
 | Sync between devices | no | yes, with a Google account |
 | Profiles | no | yes |

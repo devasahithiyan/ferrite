@@ -2,8 +2,6 @@
 //! They belong to the app, so closing the tab one came from doesn't stop it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,7 +15,8 @@ use objc2_foundation::*;
 use objc2_web_kit::*;
 
 use crate::store::{self, Entry, Store};
-use crate::{app, pages};
+use crate::app::{self, say};
+use crate::pages;
 
 pub const URL: &str = "ferrite://downloads";
 const SAVED: &str = "downloads.tsv";
@@ -45,8 +44,6 @@ thread_local! {
     static ITEMS: RefCell<Vec<Item>> = RefCell::new(saved());
     static NEXT: Cell<usize> = const { Cell::new(MAX_SAVED) };
     static TICKING: Cell<bool> = const { Cell::new(false) };
-    /// In every link that does something, so a website can't make its own.
-    static KEY: u64 = RandomState::new().build_hasher().finish();
     static SAVER: Retained<Saver> = Saver::new(MainThreadMarker::new().expect("downloads run on the main thread"));
 }
 
@@ -155,16 +152,14 @@ fn forget(which: impl Fn(&Item) -> bool) {
 
 /// Does what a link on the downloads page asks for. False if it isn't one.
 pub fn act(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix(URL).and_then(|r| r.strip_prefix('/')) else { return false };
-    let Some(rest) = KEY.with(|k| rest.strip_suffix(&format!("?{k:x}"))) else { return false };
-    let Some((verb, id)) = rest.split_once('/') else { return false };
+    let Some((verb, id)) = pages::command(url, URL) else { return false };
     if verb == "clear" {
         clear();
         return true;
     }
     let found = ITEMS.with(|i| {
         let mut items = i.borrow_mut();
-        let at = items.iter().position(|i| id.parse() == Ok(i.id))?;
+        let at = items.iter().position(|i| i.id == id)?;
         if verb == "remove" {
             items.remove(at);
             return Some((PathBuf::new(), None));
@@ -205,14 +200,12 @@ pub fn act(url: &str) -> bool {
 
 /// The ferrite://downloads page. Only private windows show private downloads.
 pub fn page(private: bool) -> String {
-    let body = format!("<main class=downloads>{}</main>", rows(private));
+    let body = format!("<main class=rows>{}</main>", rows(private));
     pages::page("Downloads", "plain", &body, "")
 }
 
 fn rows(private: bool) -> String {
-    let link = |verb: &str, id: usize, text: &str| {
-        KEY.with(|k| format!("<a href='{URL}/{verb}/{id}?{k:x}'>{text}</a>"))
-    };
+    let link = |verb: &str, id: usize, text: &str| pages::command_link(URL, verb, id, text);
     ITEMS.with(|items| {
         let items = items.borrow();
         let rows: Vec<String> = items
@@ -349,12 +342,6 @@ fn saved() -> Vec<Item> {
     entries.into_iter().skip(skip).enumerate().map(item).collect()
 }
 
-fn say(message: &str) {
-    if let Some(tab) = MainThreadMarker::new().and_then(app::current) {
-        tab.say(message);
-    }
-}
-
 /// Removes what arrived of a file that will never be complete.
 fn discard(path: &Path) {
     if !path.as_os_str().is_empty() {
@@ -363,6 +350,9 @@ fn discard(path: &Path) {
 }
 
 pub fn downloads_dir() -> PathBuf {
+    if cfg!(feature = "selftest") {
+        return Store::default_dir().join("Downloads");
+    }
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Downloads")
 }
 
@@ -408,16 +398,6 @@ mod tests {
         assert_eq!(free_path(dir.clone(), "a\tb\n.txt"), dir.join("a-b-.txt"));
         assert_eq!(free_path(dir.clone(), ""), dir.join("download"));
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn links_need_the_key() {
-        let key = KEY.with(|k| *k);
-        assert!(!act("ferrite://downloads"));
-        assert!(!act("ferrite://downloads/open/1"));
-        assert!(!act("ferrite://downloads/open/1?0"));
-        assert!(!act(&format!("https://a.com/open/1?{key:x}")));
-        assert!(act(&format!("ferrite://downloads/open/99999?{key:x}")));
     }
 
     #[test]
