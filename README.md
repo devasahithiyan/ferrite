@@ -90,9 +90,10 @@ day while blocking is on. That shows the site your internet address, but nothing
 about the pages you visit. Settings shows when they were last checked. Until the
 first download is ready, a short list in `src/blocklist.txt` is used.
 
-On YouTube, Ferrite mutes video ads and presses Skip as soon as it appears, but
-ads without a Skip button still play, silently. YouTube changes often, so this may
-stop working.
+On YouTube, most videos start without an ad. YouTube's servers insist on some, and
+hold the video back if they're removed, so Ferrite covers and mutes those and ends
+them as soon as YouTube lets you skip. You may see "Skipping an ad…" for 5 to 20
+seconds. YouTube changes often, so this may stop working.
 
 The lists aren't part of this repository. Their authors license them under GPL 3
 or later and CC BY-SA 3.0. [adblock-rust](https://github.com/brave/adblock-rust),
